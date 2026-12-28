@@ -1,0 +1,69 @@
+@import "tailwindcss";
+
+/* ==========================================================================
+   Amango CRM · tokens de diseño (basados en amangocol.com)
+   ========================================================================== */
+@theme {
+  --color-cream: #fffbf0;
+  --color-surface: #ffffff;
+
+  --color-brand: #046c32;
+  --color-brand-mid: #377f4a;
+  --color-brand-light: #5ab936;
+  --color-brand-deep: #0b3d1e;
+
+  --color-mango: #fcce06;
+  --color-mango-warm: #f4c31b;
+
+  --color-soft-green: #eef7e4;
+  --color-soft-green-hover: #e0efce;
+  --color-soft-yellow: #fef8dc;
+
+  --color-ink: #1a2e1f;
+  --color-ink-2: #3d5a47;
+  --color-ink-3: #566b5c;
+  --color-line: rgb(4 108 50 / 0.08);
+
+  --color-success: #22c55e;
+  --color-warning: #f59e0b;
+  --color-danger: #ef4444;
+  --color-danger-soft: #fff4f4;
+  --color-whatsapp: #25d366;
+
+  --radius-card: 18px;
+  --radius-field: 10px;
+
+  --shadow-card: 0 8px 22px rgb(4 108 50 / 0.05), 0 2px 6px rgb(0 0 0 / 0.03);
+  --shadow-btn: 0 6px 16px rgb(4 108 50 / 0.22);
+  --shadow-mango: 0 5px 14px rgb(252 206 6 / 0.45);
+}
+
+@theme inline {
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--font-jakarta), var(--font-inter), sans-serif;
+  --font-brand: var(--font-fredoka), var(--font-inter), sans-serif;
+}
+
+@layer base {
+  html {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    background: var(--color-cream);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+  }
+
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-display);
+    letter-spacing: -0.02em;
+  }
+
+  :focus-visible {
+    outline: 3px solid rgb(252 206 6 / 0.7);
+    outline-offset: 2px;
+  }
+}
