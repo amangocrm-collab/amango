@@ -33,7 +33,34 @@ import {
 } from "@/components/ui";
 import { formatCOP, formatDateTime } from "@/lib/format";
 
-export type SettingsTab = "whatsapp" | "menu" | "zonas" | "general";
+export type SettingsTab = "whatsapp" | "meta" | "menu" | "zonas" | "general";
+
+export type MetaOrderLog = {
+  id: string;
+  code: string;
+  total: number;
+  meta_event_id: string | null;
+  meta_purchase_status: "none" | "pending" | "sending" | "sent" | "failed";
+  meta_purchase_eligible_at: string | null;
+  meta_purchase_sent_at: string | null;
+  meta_purchase_error: string | null;
+  has_web_attribution: boolean;
+  contact_name: string;
+  location_name: string;
+};
+
+export type MetaWebAttributionLog = {
+  id: string;
+  order_ref: string;
+  client_name: string;
+  phone: string;
+  total: number;
+  has_fbp: boolean;
+  has_fbc: boolean;
+  matched: boolean;
+  location_name: string;
+  created_at: string;
+};
 
 export type SettingsLocation = {
   id: string;
@@ -122,6 +149,10 @@ export function SettingsView({
   webhookEvents,
   zernioConfigured,
   webhookSecretConfigured,
+  metaPixelId = "2801576410210224",
+  metaCapiMode = "proxy",
+  metaOrders = [],
+  webAttributions = [],
   initialTab = "whatsapp",
   waOk = false,
   waError = null,
@@ -136,6 +167,10 @@ export function SettingsView({
   webhookEvents: SettingsWebhookEvent[];
   zernioConfigured: boolean;
   webhookSecretConfigured: boolean;
+  metaPixelId?: string;
+  metaCapiMode?: "direct" | "proxy" | "none";
+  metaOrders?: MetaOrderLog[];
+  webAttributions?: MetaWebAttributionLog[];
   initialTab?: SettingsTab;
   waOk?: boolean;
   waError?: string | null;
@@ -200,6 +235,52 @@ export function SettingsView({
     Array<{ id: string; label: string; phone: string | null; status: string }>
   >([]);
   const [syncLoading, setSyncLoading] = useState(false);
+  const [metaSyncing, setMetaSyncing] = useState(false);
+
+  async function triggerMetaSync(payload: {
+    retryFailed?: boolean;
+    orderId?: string;
+    force?: boolean;
+  }) {
+    setMetaSyncing(true);
+    setNotice(null);
+    try {
+      const res = await fetch("/api/meta/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json()) as {
+        sent?: number | boolean;
+        failed?: number;
+        checked?: number;
+        error?: string;
+        skipped?: string;
+      };
+      if (!res.ok) {
+        showNotice(data.error ?? "Error sincronizando con Meta.", "error");
+      } else if (payload.orderId) {
+        showNotice(
+          data.sent
+            ? "Evento Purchase enviado a Meta CAPI correctamente."
+            : data.error
+              ? `Meta devolvió error: ${data.error}`
+              : "El pedido ya había sido procesado.",
+          data.error ? "error" : "ok",
+        );
+      } else {
+        showNotice(
+          `Sincronización Meta: ${data.sent ?? 0} enviado(s), ${data.failed ?? 0} con error.`,
+          (Number(data.failed) || 0) > 0 ? "error" : "ok",
+        );
+      }
+      router.refresh();
+    } catch {
+      showNotice("Error de red sincronizando con Meta.", "error");
+    } finally {
+      setMetaSyncing(false);
+    }
+  }
 
   useEffect(() => {
     if (!pendingSelection) return;
@@ -432,6 +513,7 @@ export function SettingsView({
         {(
           [
             ["whatsapp", `WhatsApp (${connectedCount}/${channels.length})`],
+            ["meta", `Meta Pixel · CAPI`],
             ["menu", `Menú (${products.length})`],
             ["zonas", `Zonas domicilio (${zones.length})`],
             ["general", "Sedes y equipo"],
@@ -862,6 +944,167 @@ export function SettingsView({
                     </div>
                   ))}
                 </div>
+              </div>
+            )}
+          </Card>
+        </div>
+      )}
+
+      {/* TAB: META PIXEL & CONVERSIONS API */}
+      {tab === "meta" && (
+        <div className="space-y-5">
+          <Card className="p-5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-extrabold text-ink">
+                  Meta Pixel & Conversions API (compartido con amangocol.com)
+                </h2>
+                <p className="mt-1 text-xs text-ink-3">
+                  La web registra <code>PageView</code>, <code>ViewContent</code>,{" "}
+                  <code>AddToCart</code>, <code>InitiateCheckout</code> y{" "}
+                  <code>Contact</code>. El evento <strong>Purchase</strong> ahora se
+                  envía únicamente desde este CRM cuando confirmas{" "}
+                  <strong>✓ Venta</strong> y pasan los 5 minutos de seguridad.
+                </p>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <Badge variant="whatsapp">Pixel ID: {metaPixelId}</Badge>
+                  <Badge variant={metaCapiMode === "none" ? "danger" : "green"}>
+                    CAPI:{" "}
+                    {metaCapiMode === "direct"
+                      ? "Graph API directa"
+                      : metaCapiMode === "proxy"
+                        ? "Proxy Cloudflare (amango-meta)"
+                        : "Sin configurar"}
+                  </Badge>
+                </div>
+              </div>
+              <Button
+                size="sm"
+                variant="soft"
+                disabled={metaSyncing}
+                onClick={() => triggerMetaSync({ retryFailed: true })}
+              >
+                <RefreshIcon className="h-3.5 w-3.5" />
+                {metaSyncing
+                  ? "Sincronizando..."
+                  : "Sincronizar con Meta ahora"}
+              </Button>
+            </div>
+          </Card>
+
+          {/* Compras enviadas o pendientes hacia Meta */}
+          <Card className="p-5">
+            <h3 className="mb-3 text-sm font-extrabold text-ink">
+              Eventos Purchase hacia Meta ({metaOrders.length})
+            </h3>
+            {metaOrders.length === 0 ? (
+              <p className="text-xs text-ink-3">
+                Cuando marques ✓ Venta en un chat, aparecerá aquí en espera de los 5
+                minutos y luego se enviará a Meta CAPI.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {metaOrders.map((mo) => (
+                  <div
+                    key={mo.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-cream px-3.5 py-2.5 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-extrabold text-ink">
+                        {mo.code} · {mo.contact_name} ·{" "}
+                        <span className="text-brand">{formatCOP(mo.total)}</span>
+                      </p>
+                      <p className="text-[11px] text-ink-3">
+                        {mo.location_name} · Event ID:{" "}
+                        <code>{mo.meta_event_id ?? mo.code}</code>
+                        {mo.has_web_attribution ? " · Con atribución web (_fbp/_fbc)" : " · Venta directa WhatsApp"}
+                      </p>
+                      {mo.meta_purchase_error && (
+                        <p className="mt-0.5 text-[11px] font-bold text-danger">
+                          {mo.meta_purchase_error}
+                        </p>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {mo.meta_purchase_status === "sent" && (
+                        <Badge variant="whatsapp">
+                          <CheckIcon className="h-3 w-3" /> Enviado a Meta
+                        </Badge>
+                      )}
+                      {mo.meta_purchase_status === "pending" && (
+                        <>
+                          <Badge variant="mango">Ventana 5 min</Badge>
+                          <Button
+                            size="xs"
+                            variant="soft"
+                            disabled={metaSyncing}
+                            onClick={() =>
+                              triggerMetaSync({ orderId: mo.id, force: true })
+                            }
+                          >
+                            Enviar ya
+                          </Button>
+                        </>
+                      )}
+                      {mo.meta_purchase_status === "failed" && (
+                        <>
+                          <Badge variant="danger">Error</Badge>
+                          <Button
+                            size="xs"
+                            variant="soft"
+                            disabled={metaSyncing}
+                            onClick={() =>
+                              triggerMetaSync({ orderId: mo.id, force: true })
+                            }
+                          >
+                            Reintentar
+                          </Button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
+
+          {/* Pedidos recibidos desde amangocol.com */}
+          <Card className="p-5">
+            <h3 className="mb-3 text-sm font-extrabold text-ink">
+              Últimos pedidos iniciados en amangocol.com ({webAttributions.length})
+            </h3>
+            {webAttributions.length === 0 ? (
+              <p className="text-xs text-ink-3">
+                Cuando un cliente pulse &ldquo;Enviar pedido por WhatsApp&rdquo; en
+                la web actualizada, aquí aparecerá con su `_fbp`/`_fbc` listo para
+                enlazar al confirmar la venta.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {webAttributions.map((wa) => (
+                  <div
+                    key={wa.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-cream px-3.5 py-2.5 text-xs"
+                  >
+                    <div>
+                      <p className="font-bold text-ink">
+                        {wa.client_name} ({wa.phone}) ·{" "}
+                        <span className="text-brand">{formatCOP(wa.total)}</span>
+                      </p>
+                      <p className="text-[11px] text-ink-3">
+                        {wa.order_ref} · {wa.location_name} ·{" "}
+                        {formatDateTime(wa.created_at)}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {wa.has_fbp && <Badge variant="neutral">_fbp</Badge>}
+                      {wa.has_fbc && <Badge variant="mango">_fbc (Anuncio)</Badge>}
+                      <Badge variant={wa.matched ? "green" : "warning"}>
+                        {wa.matched ? "Venta enlazada" : "Esperando venta"}
+                      </Badge>
+                    </div>
+                  </div>
+                ))}
               </div>
             )}
           </Card>

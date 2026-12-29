@@ -62,6 +62,11 @@ async function revertSaleOrderIfPresent(
   },
 ) {
   if (!conv.sale_order_id) return;
+  await supabase
+    .from("web_order_attributions")
+    .update({ matched_order_id: null })
+    .eq("matched_order_id", conv.sale_order_id);
+
   if (conv.sale_order_created) {
     await supabase.from("orders").delete().eq("id", conv.sale_order_id);
   } else if (conv.sale_prev_stage_id) {
@@ -70,6 +75,8 @@ async function revertSaleOrderIfPresent(
       .update({
         stage_id: conv.sale_prev_stage_id,
         payment_status: "pending",
+        meta_purchase_status: "none",
+        meta_purchase_eligible_at: null,
       })
       .eq("id", conv.sale_order_id);
   }
@@ -114,7 +121,7 @@ export async function markConversationSoldAction(input: {
     return { ok: false, error: "Esta venta ya fue marcada." };
   }
 
-  const [{ data: wonStage }, { data: recentMsgs }, { data: openOrders }] =
+  const [{ data: wonStage }, { data: recentMsgs }, { data: openOrders }, { data: contactRow }] =
     await Promise.all([
       supabase
         .from("pipeline_stages")
@@ -134,11 +141,33 @@ export async function markConversationSoldAction(input: {
         .eq("conversation_id", conv.id)
         .order("created_at", { ascending: false })
         .limit(5),
+      supabase
+        .from("contacts")
+        .select("phone")
+        .eq("id", conv.contact_id)
+        .single(),
     ]);
 
   if (!wonStage) {
     return { ok: false, error: "No existe la etapa Entregado en el pipeline." };
   }
+
+  // Buscar atribución reciente enviada desde amangocol.com (_fbp/_fbc/orderId)
+  const attrCutoff = new Date(Date.now() - 72 * 60 * 60 * 1000).toISOString();
+  const { data: matchedAttr } = contactRow?.phone
+    ? await supabase
+        .from("web_order_attributions")
+        .select("id, order_ref, items, delivery_fee, total, address, barrio, payment_method")
+        .eq("location_id", conv.location_id)
+        .eq("phone", contactRow.phone)
+        .is("matched_order_id", null)
+        .gte("created_at", attrCutoff)
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle()
+    : { data: null };
+
+  const metaEligibleAt = new Date(Date.now() + SALE_UNDO_WINDOW_MS).toISOString();
 
   let parsed = conv.parsed_order as ParsedWhatsAppOrder | null;
   if (!parsed) {
@@ -338,10 +367,30 @@ export async function markConversationSoldAction(input: {
 
   if (convUpdErr) return { ok: false, error: convUpdErr.message };
 
+  // Programar envío de Meta CAPI Purchase una vez venza la ventana de 5 minutos
+  await supabase
+    .from("orders")
+    .update({
+      attribution_id: matchedAttr?.id ?? null,
+      meta_event_id: matchedAttr?.order_ref ?? orderCode,
+      meta_purchase_status: "pending",
+      meta_purchase_eligible_at: metaEligibleAt,
+      meta_purchase_error: null,
+    })
+    .eq("id", orderId);
+
+  if (matchedAttr?.id) {
+    await supabase
+      .from("web_order_attributions")
+      .update({ matched_order_id: orderId })
+      .eq("id", matchedAttr.id);
+  }
+
   revalidatePath("/");
   revalidatePath("/contactos");
   revalidatePath("/pedidos");
   revalidatePath("/inicio");
+  revalidatePath("/ajustes");
 
   return {
     ok: true,
@@ -844,15 +893,48 @@ export async function moveOrderStageAction(
 ): Promise<ActionResult> {
   await getCurrentUser();
   const supabase = await createClient();
+
+  const [{ data: targetStage }, { data: existing }] = await Promise.all([
+    supabase
+      .from("pipeline_stages")
+      .select("kind")
+      .eq("id", stageId)
+      .maybeSingle(),
+    supabase
+      .from("orders")
+      .select("code, meta_purchase_status")
+      .eq("id", orderId)
+      .maybeSingle(),
+  ]);
+
+  const metaPatch: Database["public"]["Tables"]["orders"]["Update"] = {};
+  if (
+    targetStage?.kind === "won" &&
+    existing?.meta_purchase_status === "none"
+  ) {
+    metaPatch.meta_purchase_status = "pending";
+    metaPatch.meta_purchase_eligible_at = new Date(
+      Date.now() + SALE_UNDO_WINDOW_MS,
+    ).toISOString();
+    metaPatch.meta_event_id = existing.code;
+  } else if (
+    targetStage?.kind !== "won" &&
+    existing?.meta_purchase_status === "pending"
+  ) {
+    metaPatch.meta_purchase_status = "none";
+    metaPatch.meta_purchase_eligible_at = null;
+  }
+
   const { error } = await supabase
     .from("orders")
-    .update({ stage_id: stageId })
+    .update({ stage_id: stageId, ...metaPatch })
     .eq("id", orderId);
 
   if (error) return { ok: false, error: error.message };
   revalidatePath("/pedidos");
   revalidatePath("/contactos");
   revalidatePath("/inicio");
+  revalidatePath("/ajustes");
   revalidatePath("/");
   return { ok: true };
 }

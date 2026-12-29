@@ -67,6 +67,8 @@ export function SaleControls({
       setNowMs(nextNow);
       if (getRemainingSeconds(saleMarkedAt, nextNow) <= 0) {
         window.clearInterval(timer);
+        // Al cerrarse los 5 minutos, disparar el envío automático a Meta CAPI
+        void fetch("/api/meta/sync", { method: "POST" }).catch(() => {});
       }
     }, 1000);
 

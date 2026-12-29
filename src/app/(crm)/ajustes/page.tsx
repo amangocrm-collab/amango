@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import {
   SettingsView,
+  type MetaOrderLog,
+  type MetaWebAttributionLog,
   type PendingWhatsAppSelection,
   type SettingsCategory,
   type SettingsChannel,
@@ -12,6 +14,7 @@ import {
   type SettingsZone,
 } from "@/components/settings-view";
 import { requireAdmin } from "@/lib/auth";
+import { flushPendingMetaPurchases, getMetaCapiConfig } from "@/lib/meta-capi";
 import { createClient } from "@/lib/supabase/server";
 import { isZernioConfigured } from "@/lib/zernio";
 
@@ -32,6 +35,7 @@ export default async function AjustesPage({
   }>;
 }) {
   await requireAdmin();
+  await flushPendingMetaPurchases().catch(() => {});
   const [params, supabase] = await Promise.all([searchParams, createClient()]);
 
   const [
@@ -42,6 +46,8 @@ export default async function AjustesPage({
     { data: rawZones },
     { data: rawChannels },
     { data: rawEvents },
+    { data: rawMetaOrders },
+    { data: rawWebAttrs },
   ] = await Promise.all([
     supabase
       .from("locations")
@@ -75,6 +81,21 @@ export default async function AjustesPage({
     supabase
       .from("webhook_events")
       .select("id, zernio_event_id, event_type, processed_at, error, created_at")
+      .order("created_at", { ascending: false })
+      .limit(15),
+    supabase
+      .from("orders")
+      .select(
+        "id, code, total, meta_event_id, meta_purchase_status, meta_purchase_eligible_at, meta_purchase_sent_at, meta_purchase_error, attribution_id, created_at, contacts ( full_name, phone ), locations ( name )",
+      )
+      .neq("meta_purchase_status", "none")
+      .order("created_at", { ascending: false })
+      .limit(20),
+    supabase
+      .from("web_order_attributions")
+      .select(
+        "id, order_ref, client_name, phone, total, fbp, fbc, matched_order_id, created_at, locations ( name )",
+      )
       .order("created_at", { ascending: false })
       .limit(15),
   ]);
@@ -118,11 +139,40 @@ export default async function AjustesPage({
     status: c.status,
   }));
   const webhookEvents: SettingsWebhookEvent[] = rawEvents ?? [];
+  const metaOrders: MetaOrderLog[] = (rawMetaOrders ?? []).map((o) => ({
+    id: o.id,
+    code: o.code,
+    total: o.total,
+    meta_event_id: o.meta_event_id,
+    meta_purchase_status: o.meta_purchase_status,
+    meta_purchase_eligible_at: o.meta_purchase_eligible_at,
+    meta_purchase_sent_at: o.meta_purchase_sent_at,
+    meta_purchase_error: o.meta_purchase_error,
+    has_web_attribution: Boolean(o.attribution_id),
+    contact_name: o.contacts?.full_name ?? "Cliente",
+    location_name: o.locations?.name ?? "Sede",
+  }));
+  const webAttributions: MetaWebAttributionLog[] = (rawWebAttrs ?? []).map(
+    (a) => ({
+      id: a.id,
+      order_ref: a.order_ref,
+      client_name: a.client_name ?? a.phone,
+      phone: a.phone,
+      total: a.total,
+      has_fbp: Boolean(a.fbp),
+      has_fbc: Boolean(a.fbc),
+      matched: Boolean(a.matched_order_id),
+      location_name: a.locations?.name ?? "Sede",
+      created_at: a.created_at,
+    }),
+  );
+  const metaConfig = getMetaCapiConfig();
 
   const initialTab: SettingsTab =
     params.tab === "menu" ||
     params.tab === "zonas" ||
     params.tab === "general" ||
+    params.tab === "meta" ||
     params.tab === "whatsapp"
       ? params.tab
       : "whatsapp";
@@ -147,6 +197,10 @@ export default async function AjustesPage({
       webhookEvents={webhookEvents}
       zernioConfigured={isZernioConfigured()}
       webhookSecretConfigured={Boolean(process.env.ZERNIO_WEBHOOK_SECRET)}
+      metaPixelId={metaConfig.pixelId}
+      metaCapiMode={metaConfig.mode}
+      metaOrders={metaOrders}
+      webAttributions={webAttributions}
       initialTab={initialTab}
       waOk={params.wa_ok === "1"}
       waError={params.wa_error ?? null}

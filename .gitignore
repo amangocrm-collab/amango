@@ -37,6 +37,7 @@ yarn-error.log*
 # scratch / temp
 /.tmp/
 /supabase/.temp/
+/Amango (1)/
 
 # vercel
 .vercel

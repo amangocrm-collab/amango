@@ -589,6 +589,7 @@ export type Database = {
         Row: {
           address: string | null
           assigned_to: string | null
+          attribution_id: string | null
           closed_at: string | null
           code: string
           contact_id: string
@@ -599,6 +600,12 @@ export type Database = {
           fulfillment: Database["public"]["Enums"]["fulfillment_type"]
           id: string
           location_id: string
+          meta_event_id: string | null
+          meta_purchase_eligible_at: string | null
+          meta_purchase_error: string | null
+          meta_purchase_response: Json | null
+          meta_purchase_sent_at: string | null
+          meta_purchase_status: Database["public"]["Enums"]["meta_purchase_status"]
           notes: string | null
           payment_method: Database["public"]["Enums"]["payment_method_type"]
           payment_status: Database["public"]["Enums"]["payment_status_type"]
@@ -611,6 +618,7 @@ export type Database = {
         Insert: {
           address?: string | null
           assigned_to?: string | null
+          attribution_id?: string | null
           closed_at?: string | null
           code?: string
           contact_id: string
@@ -621,6 +629,12 @@ export type Database = {
           fulfillment?: Database["public"]["Enums"]["fulfillment_type"]
           id?: string
           location_id: string
+          meta_event_id?: string | null
+          meta_purchase_eligible_at?: string | null
+          meta_purchase_error?: string | null
+          meta_purchase_response?: Json | null
+          meta_purchase_sent_at?: string | null
+          meta_purchase_status?: Database["public"]["Enums"]["meta_purchase_status"]
           notes?: string | null
           payment_method?: Database["public"]["Enums"]["payment_method_type"]
           payment_status?: Database["public"]["Enums"]["payment_status_type"]
@@ -632,6 +646,7 @@ export type Database = {
         Update: {
           address?: string | null
           assigned_to?: string | null
+          attribution_id?: string | null
           closed_at?: string | null
           code?: string
           contact_id?: string
@@ -642,6 +657,12 @@ export type Database = {
           fulfillment?: Database["public"]["Enums"]["fulfillment_type"]
           id?: string
           location_id?: string
+          meta_event_id?: string | null
+          meta_purchase_eligible_at?: string | null
+          meta_purchase_error?: string | null
+          meta_purchase_response?: Json | null
+          meta_purchase_sent_at?: string | null
+          meta_purchase_status?: Database["public"]["Enums"]["meta_purchase_status"]
           notes?: string | null
           payment_method?: Database["public"]["Enums"]["payment_method_type"]
           payment_status?: Database["public"]["Enums"]["payment_status_type"]
@@ -656,6 +677,13 @@ export type Database = {
             columns: ["assigned_to"]
             isOneToOne: false
             referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "orders_attribution_id_fkey"
+            columns: ["attribution_id"]
+            isOneToOne: false
+            referencedRelation: "web_order_attributions"
             referencedColumns: ["id"]
           },
           {
@@ -886,6 +914,98 @@ export type Database = {
           },
         ]
       }
+      web_order_attributions: {
+        Row: {
+          address: string | null
+          barrio: string | null
+          client_ip_address: string | null
+          client_name: string | null
+          client_user_agent: string | null
+          contact_id: string | null
+          created_at: string
+          delivery_fee: number
+          event_source_url: string | null
+          fbc: string | null
+          fbp: string | null
+          id: string
+          items: NonNullable<Json>
+          location_id: string
+          matched_order_id: string | null
+          order_ref: string
+          payment_method: string | null
+          phone: string
+          subtotal: number
+          total: number
+        }
+        ComputedFields: never
+        Insert: {
+          address?: string | null
+          barrio?: string | null
+          client_ip_address?: string | null
+          client_name?: string | null
+          client_user_agent?: string | null
+          contact_id?: string | null
+          created_at?: string
+          delivery_fee?: number
+          event_source_url?: string | null
+          fbc?: string | null
+          fbp?: string | null
+          id?: string
+          items?: NonNullable<Json>
+          location_id: string
+          matched_order_id?: string | null
+          order_ref: string
+          payment_method?: string | null
+          phone: string
+          subtotal?: number
+          total?: number
+        }
+        Update: {
+          address?: string | null
+          barrio?: string | null
+          client_ip_address?: string | null
+          client_name?: string | null
+          client_user_agent?: string | null
+          contact_id?: string | null
+          created_at?: string
+          delivery_fee?: number
+          event_source_url?: string | null
+          fbc?: string | null
+          fbp?: string | null
+          id?: string
+          items?: NonNullable<Json>
+          location_id?: string
+          matched_order_id?: string | null
+          order_ref?: string
+          payment_method?: string | null
+          phone?: string
+          subtotal?: number
+          total?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "web_order_attributions_contact_id_fkey"
+            columns: ["contact_id"]
+            isOneToOne: false
+            referencedRelation: "contacts"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "web_order_attributions_location_id_fkey"
+            columns: ["location_id"]
+            isOneToOne: false
+            referencedRelation: "locations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "web_order_attributions_matched_order_id_fkey"
+            columns: ["matched_order_id"]
+            isOneToOne: false
+            referencedRelation: "orders"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       webhook_events: {
         Row: {
           created_at: string
@@ -948,6 +1068,7 @@ export type Database = {
       fulfillment_type: "delivery" | "pickup"
       message_direction: "in" | "out"
       message_sender_type: "contact" | "staff" | "system"
+      meta_purchase_status: "none" | "pending" | "sending" | "sent" | "failed"
       payment_method_type:
         | "nequi"
         | "daviplata"
@@ -1094,6 +1215,7 @@ export const Constants = {
       fulfillment_type: ["delivery", "pickup"],
       message_direction: ["in", "out"],
       message_sender_type: ["contact", "staff", "system"],
+      meta_purchase_status: ["none", "pending", "sending", "sent", "failed"],
       payment_method_type: [
         "nequi",
         "daviplata",

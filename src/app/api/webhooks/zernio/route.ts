@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { normalizePhone } from "@/lib/format";
+import { flushPendingMetaPurchases } from "@/lib/meta-capi";
 import { parseAmangoWhatsAppOrder } from "@/lib/order-parser";
 import { notifyLocationPush } from "@/lib/push";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -295,6 +296,8 @@ export async function POST(request: NextRequest) {
       body: bodyText.slice(0, 110),
       url: `/?chat=${convId}`,
     });
+
+    void flushPendingMetaPurchases();
 
     return NextResponse.json({ ok: true, conversationId: convId });
   } catch (err) {

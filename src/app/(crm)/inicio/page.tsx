@@ -14,6 +14,7 @@ import {
   PAYMENT_METHOD_LABELS,
   type PaymentMethod,
 } from "@/lib/format";
+import { flushPendingMetaPurchases } from "@/lib/meta-capi";
 import { createClient } from "@/lib/supabase/server";
 
 export const metadata: Metadata = {
@@ -39,6 +40,7 @@ export default async function InicioPage({
 }: {
   searchParams: Promise<{ rango?: string }>;
 }) {
+  void flushPendingMetaPurchases();
   const [{ rango }, user, activeLocation, locations, supabase] =
     await Promise.all([
       searchParams,
