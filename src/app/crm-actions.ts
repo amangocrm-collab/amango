@@ -1231,3 +1231,59 @@ export async function deleteChannelAction(
   revalidatePath("/");
   return { ok: true };
 }
+
+export async function saveQuickReplyAction(input: {
+  id?: string;
+  shortcut: string;
+  title: string;
+  body: string;
+}): Promise<ActionResult> {
+  await requireAdmin();
+  const shortcut = input.shortcut
+    .trim()
+    .toLowerCase()
+    .replace(/^\/+/, "")
+    .replace(/[^a-z0-9_-]/g, "");
+  const title = input.title.trim();
+  const body = input.body.trim();
+
+  if (!shortcut) {
+    return {
+      ok: false,
+      error: "Escribe una palabra corta válida (solo letras y números, sin espacios).",
+    };
+  }
+  if (!title || !body) {
+    return { ok: false, error: "Completa el título y el mensaje de respuesta." };
+  }
+
+  const supabase = await createClient();
+  const payload = { shortcut, title, body, is_active: true };
+  const { error } = input.id
+    ? await supabase.from("quick_replies").update(payload).eq("id", input.id)
+    : await supabase.from("quick_replies").insert(payload);
+
+  if (error) {
+    return {
+      ok: false,
+      error:
+        error.code === "23505"
+          ? `Ya existe una respuesta con la palabra corta "${shortcut}".`
+          : error.message,
+    };
+  }
+
+  revalidatePath("/ajustes");
+  revalidatePath("/");
+  return { ok: true };
+}
+
+export async function deleteQuickReplyAction(id: string): Promise<ActionResult> {
+  await requireAdmin();
+  const supabase = await createClient();
+  const { error } = await supabase.from("quick_replies").delete().eq("id", id);
+  if (error) return { ok: false, error: error.message };
+  revalidatePath("/ajustes");
+  revalidatePath("/");
+  return { ok: true };
+}

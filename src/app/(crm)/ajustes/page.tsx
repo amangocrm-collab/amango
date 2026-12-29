@@ -9,6 +9,7 @@ import {
   type SettingsLocation,
   type SettingsProduct,
   type SettingsProfile,
+  type SettingsQuickReply,
   type SettingsTab,
   type SettingsWebhookEvent,
   type SettingsZone,
@@ -48,6 +49,7 @@ export default async function AjustesPage({
     { data: rawEvents },
     { data: rawMetaOrders },
     { data: rawWebAttrs },
+    { data: rawQuickReplies },
   ] = await Promise.all([
     supabase
       .from("locations")
@@ -98,6 +100,11 @@ export default async function AjustesPage({
       )
       .order("created_at", { ascending: false })
       .limit(15),
+    supabase
+      .from("quick_replies")
+      .select("id, shortcut, title, body, position")
+      .order("position")
+      .order("title"),
   ]);
 
   const locations: SettingsLocation[] = rawLocations ?? [];
@@ -166,6 +173,7 @@ export default async function AjustesPage({
       created_at: a.created_at,
     }),
   );
+  const quickReplies: SettingsQuickReply[] = rawQuickReplies ?? [];
   const metaConfig = getMetaCapiConfig();
 
   const initialTab: SettingsTab =
@@ -173,6 +181,7 @@ export default async function AjustesPage({
     params.tab === "zonas" ||
     params.tab === "general" ||
     params.tab === "meta" ||
+    params.tab === "respuestas" ||
     params.tab === "whatsapp"
       ? params.tab
       : "whatsapp";
@@ -201,6 +210,7 @@ export default async function AjustesPage({
       metaCapiMode={metaConfig.mode}
       metaOrders={metaOrders}
       webAttributions={webAttributions}
+      quickReplies={quickReplies}
       initialTab={initialTab}
       waOk={params.wa_ok === "1"}
       waError={params.wa_error ?? null}

@@ -109,6 +109,20 @@ export type InboxOrderSummary = {
   created_at: string;
 };
 
+export type QuickReplyItem = {
+  id: string;
+  shortcut: string;
+  title: string;
+  body: string;
+};
+
+function stripAccents(str: string) {
+  return str
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+}
+
 export function InboxView({
   conversations,
   messages,
@@ -116,6 +130,7 @@ export function InboxView({
   orders,
   products,
   zones,
+  quickReplies,
   locations,
   isAdmin,
   initialChatId,
@@ -126,6 +141,7 @@ export function InboxView({
   orders: InboxOrderSummary[];
   products: CatalogProduct[];
   zones: ZoneOption[];
+  quickReplies: QuickReplyItem[];
   locations: Location[];
   isAdmin: boolean;
   initialChatId?: string | null;
@@ -147,6 +163,45 @@ export function InboxView({
   const [newChatOpen, setNewChatOpen] = useState(false);
   const [isPending, startTransition] = useTransition();
   const messagesScrollRef = useRef<HTMLDivElement>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
+  const [dismissedAtDraft, setDismissedAtDraft] = useState<string | null>(null);
+  const [highlightIdx, setHighlightIdx] = useState(0);
+
+  // Detectar palabra corta (con o sin '/') para sugerir respuestas rápidas
+  const quickSuggestions = useMemo(() => {
+    if (!quickReplies.length || dismissedAtDraft === draft) return [];
+    const trimmed = draft.trim();
+    if (!trimmed || trimmed.includes("\n") || /\s/.test(trimmed)) return [];
+
+    const hasSlash = trimmed.startsWith("/");
+    const token = stripAccents(hasSlash ? trimmed.slice(1) : trimmed);
+
+    if (hasSlash && token.length === 0) return quickReplies;
+    if (!hasSlash && token.length < 2) return [];
+
+    return quickReplies.filter((qr) => {
+      const sc = stripAccents(qr.shortcut);
+      const ti = stripAccents(qr.title);
+      return (
+        sc.startsWith(token) ||
+        sc.includes(token) ||
+        ti.includes(token)
+      );
+    });
+  }, [draft, quickReplies, dismissedAtDraft]);
+
+  function insertQuickReply(reply: QuickReplyItem) {
+    setDraft(reply.body);
+    setDismissedAtDraft(reply.body);
+    setHighlightIdx(0);
+    window.requestAnimationFrame(() => {
+      const el = composerRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(reply.body.length, reply.body.length);
+      }
+    });
+  }
 
   // Estado formulario ficha de contacto
   const activeConv = useMemo(
@@ -734,33 +789,148 @@ export function InboxView({
                     </div>
                   )}
 
-                  {/* Compositor de mensaje */}
-                  <form
-                    onSubmit={handleSend}
-                    className="flex shrink-0 items-end gap-2 border-t border-line bg-surface p-3"
-                  >
-                    <textarea
-                      rows={1}
-                      placeholder="Escribe tu respuesta por WhatsApp..."
-                      value={draft}
-                      onChange={(e) => setDraft(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" && !e.shiftKey) {
-                          e.preventDefault();
-                          handleSend();
-                        }
-                      }}
-                      className="max-h-28 flex-1 resize-none rounded-2xl border-2 border-soft-green bg-cream/60 px-3.5 py-2 text-sm text-ink placeholder:text-ink-3/70 focus:border-mango focus:bg-surface focus:outline-none"
-                    />
-                    <Button
-                      type="submit"
-                      disabled={isPending || !draft.trim()}
-                      className="h-10 w-10 shrink-0 p-0"
-                      aria-label="Enviar mensaje"
+                  {/* Botones de respuestas rápidas + autocompletado por palabra corta */}
+                  <div className="relative shrink-0 border-t border-line bg-surface">
+                    {/* Menú flotante al escribir palabra corta (ej. promos, /datos, chamoy, horario) */}
+                    {quickSuggestions.length > 0 && (
+                      <div
+                        role="listbox"
+                        aria-label="Sugerencias de respuestas rápidas"
+                        className="absolute right-3 bottom-full left-3 z-20 mb-1.5 max-h-56 overflow-y-auto rounded-2xl border border-brand-mid/25 bg-surface p-1.5 shadow-xl"
+                      >
+                        <p className="px-2.5 py-1 text-[10px] font-extrabold tracking-wider text-ink-3 uppercase">
+                          Respuestas rápidas · Enter o clic para insertar
+                        </p>
+                        {quickSuggestions.map((qr, idx) => {
+                          const active =
+                            idx ===
+                            Math.min(highlightIdx, quickSuggestions.length - 1);
+                          return (
+                            <button
+                              key={qr.id}
+                              type="button"
+                              role="option"
+                              aria-selected={active}
+                              onMouseDown={(e) => {
+                                e.preventDefault();
+                                insertQuickReply(qr);
+                              }}
+                              className={`flex w-full cursor-pointer items-start justify-between gap-2 rounded-xl px-2.5 py-2 text-left transition ${
+                                active
+                                  ? "bg-soft-green text-brand"
+                                  : "hover:bg-cream"
+                              }`}
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="rounded-full bg-soft-yellow px-2 py-0.5 font-mono text-[10px] font-extrabold text-brand-deep">
+                                    /{qr.shortcut}
+                                  </span>
+                                  <span className="text-xs font-extrabold text-ink">
+                                    {qr.title}
+                                  </span>
+                                </div>
+                                <p className="mt-0.5 truncate text-[11px] text-ink-3">
+                                  {qr.body.replace(/\s+/g, " ")}
+                                </p>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* Barra de botones de respuestas rápidas */}
+                    {quickReplies.length > 0 && (
+                      <div className="flex items-center gap-1.5 overflow-x-auto border-b border-line/60 bg-cream/60 px-3 py-2">
+                        {quickReplies.map((qr) => (
+                          <button
+                            key={qr.id}
+                            type="button"
+                            onClick={() => insertQuickReply(qr)}
+                            title={`Atajo: /${qr.shortcut} o escribe "${qr.shortcut}"`}
+                            className="cursor-pointer rounded-full border border-line bg-surface px-2.5 py-1 text-[11px] font-bold whitespace-nowrap text-brand transition hover:border-mango hover:bg-soft-yellow hover:text-brand-deep"
+                          >
+                            {qr.title}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Compositor de mensaje */}
+                    <form
+                      onSubmit={handleSend}
+                      className="flex items-end gap-2 p-3"
                     >
-                      <SendIcon className="h-4 w-4" />
-                    </Button>
-                  </form>
+                      <textarea
+                        ref={composerRef}
+                        rows={draft.includes("\n") ? 4 : 1}
+                        placeholder="Escribe un mensaje o palabra corta (ej. promos, datos, horario)..."
+                        value={draft}
+                        onChange={(e) => {
+                          setDraft(e.target.value);
+                          setDismissedAtDraft(null);
+                          setHighlightIdx(0);
+                        }}
+                        onKeyDown={(e) => {
+                          if (quickSuggestions.length > 0) {
+                            if (e.key === "ArrowDown") {
+                              e.preventDefault();
+                              setHighlightIdx(
+                                (i) => (i + 1) % quickSuggestions.length,
+                              );
+                              return;
+                            }
+                            if (e.key === "ArrowUp") {
+                              e.preventDefault();
+                              setHighlightIdx(
+                                (i) =>
+                                  (i - 1 + quickSuggestions.length) %
+                                  quickSuggestions.length,
+                              );
+                              return;
+                            }
+                            if (e.key === "Escape") {
+                              e.preventDefault();
+                              setDismissedAtDraft(draft);
+                              return;
+                            }
+                            if (
+                              (e.key === "Tab" ||
+                                (e.key === "Enter" && !e.shiftKey)) &&
+                              quickSuggestions[
+                                Math.min(highlightIdx, quickSuggestions.length - 1)
+                              ]
+                            ) {
+                              e.preventDefault();
+                              insertQuickReply(
+                                quickSuggestions[
+                                  Math.min(
+                                    highlightIdx,
+                                    quickSuggestions.length - 1,
+                                  )
+                                ],
+                              );
+                              return;
+                            }
+                          }
+                          if (e.key === "Enter" && !e.shiftKey) {
+                            e.preventDefault();
+                            handleSend();
+                          }
+                        }}
+                        className="max-h-40 flex-1 resize-none rounded-2xl border-2 border-soft-green bg-cream/60 px-3.5 py-2 text-sm text-ink placeholder:text-ink-3/70 focus:border-mango focus:bg-surface focus:outline-none"
+                      />
+                      <Button
+                        type="submit"
+                        disabled={isPending || !draft.trim()}
+                        className="h-10 w-10 shrink-0 p-0"
+                        aria-label="Enviar mensaje"
+                      >
+                        <SendIcon className="h-4 w-4" />
+                      </Button>
+                    </form>
+                  </div>
                 </div>
 
                 {/* PANEL FICHA DEL CLIENTE */}

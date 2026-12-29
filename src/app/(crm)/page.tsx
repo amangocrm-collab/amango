@@ -52,19 +52,30 @@ export default async function BandejaPage({
     convQuery = convQuery.eq("location_id", activeLocation.id);
   }
 
-  const [{ data: rawConvs }, { data: rawProducts }, { data: rawZones }, { data: rawChannels }] =
-    await Promise.all([
-      convQuery,
-      supabase
-        .from("products")
-        .select("id, name, size, price, is_available, product_categories ( name, emoji )")
-        .order("position"),
-      supabase
-        .from("delivery_zones")
-        .select("id, location_id, name, fee, is_active")
-        .order("fee"),
-      supabase.from("channels").select("id, status, zernio_account_id"),
-    ]);
+  const [
+    { data: rawConvs },
+    { data: rawProducts },
+    { data: rawZones },
+    { data: rawChannels },
+    { data: rawQuickReplies },
+  ] = await Promise.all([
+    convQuery,
+    supabase
+      .from("products")
+      .select("id, name, size, price, is_available, product_categories ( name, emoji )")
+      .order("position"),
+    supabase
+      .from("delivery_zones")
+      .select("id, location_id, name, fee, is_active")
+      .order("fee"),
+    supabase.from("channels").select("id, status, zernio_account_id"),
+    supabase
+      .from("quick_replies")
+      .select("id, shortcut, title, body")
+      .eq("is_active", true)
+      .order("position")
+      .order("title"),
+  ]);
 
   const hasConnectedWhatsApp = (rawChannels ?? []).some(
     (ch) => ch.status === "connected" && Boolean(ch.zernio_account_id),
@@ -174,6 +185,7 @@ export default async function BandejaPage({
         orders={orders}
         products={products}
         zones={zones}
+        quickReplies={rawQuickReplies ?? []}
         locations={locations}
         isAdmin={user.role === "admin"}
         initialChatId={chat ?? null}

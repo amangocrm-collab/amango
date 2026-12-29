@@ -6,9 +6,11 @@ import {
   createChannelAction,
   deleteChannelAction,
   deleteProductAction,
+  deleteQuickReplyAction,
   deleteZoneAction,
   disconnectChannelAction,
   saveProductAction,
+  saveQuickReplyAction,
   saveZoneAction,
   toggleProductAvailabilityAction,
   updateChannelZernioAction,
@@ -30,10 +32,25 @@ import {
   Input,
   PageHeader,
   Select,
+  Textarea,
 } from "@/components/ui";
 import { formatCOP, formatDateTime } from "@/lib/format";
 
-export type SettingsTab = "whatsapp" | "meta" | "menu" | "zonas" | "general";
+export type SettingsTab =
+  | "whatsapp"
+  | "respuestas"
+  | "meta"
+  | "menu"
+  | "zonas"
+  | "general";
+
+export type SettingsQuickReply = {
+  id: string;
+  shortcut: string;
+  title: string;
+  body: string;
+  position: number;
+};
 
 export type MetaOrderLog = {
   id: string;
@@ -153,6 +170,7 @@ export function SettingsView({
   metaCapiMode = "proxy",
   metaOrders = [],
   webAttributions = [],
+  quickReplies = [],
   initialTab = "whatsapp",
   waOk = false,
   waError = null,
@@ -171,6 +189,7 @@ export function SettingsView({
   metaCapiMode?: "direct" | "proxy" | "none";
   metaOrders?: MetaOrderLog[];
   webAttributions?: MetaWebAttributionLog[];
+  quickReplies?: SettingsQuickReply[];
   initialTab?: SettingsTab;
   waOk?: boolean;
   waError?: string | null;
@@ -198,6 +217,12 @@ export function SettingsView({
   const [zLoc, setZLoc] = useState(locations[0]?.id ?? "");
   const [zName, setZName] = useState("");
   const [zFee, setZFee] = useState("");
+
+  // Nueva / editar respuesta rápida
+  const [qrEditId, setQrEditId] = useState<string | null>(null);
+  const [qrShortcut, setQrShortcut] = useState("");
+  const [qrTitle, setQrTitle] = useState("");
+  const [qrBody, setQrBody] = useState("");
 
   // Nueva línea de WhatsApp
   const [newChLoc, setNewChLoc] = useState(locations[0]?.id ?? "");
@@ -380,6 +405,32 @@ export function SettingsView({
     }
   }
 
+  function handleSaveQuickReply(e: React.FormEvent) {
+    e.preventDefault();
+    startTransition(async () => {
+      const res = await saveQuickReplyAction({
+        id: qrEditId ?? undefined,
+        shortcut: qrShortcut,
+        title: qrTitle,
+        body: qrBody,
+      });
+      if (res.ok) {
+        setQrEditId(null);
+        setQrShortcut("");
+        setQrTitle("");
+        setQrBody("");
+        showNotice(
+          qrEditId
+            ? "Respuesta rápida actualizada."
+            : "Respuesta rápida creada.",
+        );
+        router.refresh();
+      } else {
+        showNotice(res.error, "error");
+      }
+    });
+  }
+
   function handleAddChannel(e: React.FormEvent) {
     e.preventDefault();
     startTransition(async () => {
@@ -513,6 +564,7 @@ export function SettingsView({
         {(
           [
             ["whatsapp", `WhatsApp (${connectedCount}/${channels.length})`],
+            ["respuestas", `Respuestas (${quickReplies.length})`],
             ["meta", `Meta Pixel · CAPI`],
             ["menu", `Menú (${products.length})`],
             ["zonas", `Zonas domicilio (${zones.length})`],
@@ -947,6 +999,123 @@ export function SettingsView({
               </div>
             )}
           </Card>
+        </div>
+      )}
+
+      {/* TAB: RESPUESTAS RÁPIDAS */}
+      {tab === "respuestas" && (
+        <div className="space-y-5">
+          <Card className="p-5">
+            <h2 className="mb-1 text-sm font-extrabold text-ink">
+              {qrEditId
+                ? "Editar respuesta rápida"
+                : "Agregar respuesta rápida"}
+            </h2>
+            <p className="mb-3 text-xs text-ink-3">
+              Aparecen como botones en la Bandeja y también se activan al escribir
+              su <strong>palabra corta</strong> (con o sin <code>/</code>).
+            </p>
+            <form onSubmit={handleSaveQuickReply} className="space-y-3">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <FieldLabel>Palabra corta (atajo)</FieldLabel>
+                  <Input
+                    required
+                    placeholder="Ej. promos, horario, chamoy"
+                    value={qrShortcut}
+                    onChange={(e) => setQrShortcut(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <FieldLabel>Nombre del botón</FieldLabel>
+                  <Input
+                    required
+                    placeholder="Ej. Promociones"
+                    value={qrTitle}
+                    onChange={(e) => setQrTitle(e.target.value)}
+                  />
+                </div>
+              </div>
+              <div>
+                <FieldLabel>Mensaje completo</FieldLabel>
+                <Textarea
+                  required
+                  rows={4}
+                  placeholder="Texto que se insertará en el chat..."
+                  value={qrBody}
+                  onChange={(e) => setQrBody(e.target.value)}
+                />
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Button type="submit" disabled={isPending}>
+                  {qrEditId ? "Guardar cambios" : "Crear respuesta"}
+                </Button>
+                {qrEditId && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    onClick={() => {
+                      setQrEditId(null);
+                      setQrShortcut("");
+                      setQrTitle("");
+                      setQrBody("");
+                    }}
+                  >
+                    Cancelar edición
+                  </Button>
+                )}
+              </div>
+            </form>
+          </Card>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            {quickReplies.map((qr) => (
+              <Card key={qr.id} className="flex flex-col justify-between p-4">
+                <div>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge variant="mango">/{qr.shortcut}</Badge>
+                      <h3 className="text-sm font-extrabold text-ink">
+                        {qr.title}
+                      </h3>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <Button
+                        size="xs"
+                        variant="soft"
+                        type="button"
+                        onClick={() => {
+                          setQrEditId(qr.id);
+                          setQrShortcut(qr.shortcut);
+                          setQrTitle(qr.title);
+                          setQrBody(qr.body);
+                        }}
+                      >
+                        Editar
+                      </Button>
+                      <button
+                        type="button"
+                        aria-label="Eliminar respuesta"
+                        disabled={isPending}
+                        onClick={() =>
+                          startTransition(async () => {
+                            await deleteQuickReplyAction(qr.id);
+                            router.refresh();
+                          })
+                        }
+                        className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-ink-3 hover:bg-danger-soft hover:text-danger"
+                      >
+                        <TrashIcon className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                  <p className="mt-2 whitespace-pre-wrap text-xs leading-relaxed text-ink-2">
+                    {qr.body}
+                  </p>
+                </div>
+              </Card>
+            ))}
+          </div>
         </div>
       )}
 
