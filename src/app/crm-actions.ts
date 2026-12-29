@@ -309,7 +309,21 @@ export async function markConversationSoldAction(input: {
     orderTotal = parsed.total;
     createdNewOrder = true;
   } else {
-    const amount = Math.max(0, Math.round(Number(input.customTotal) || 0));
+    // Si existe atribución de la web amangocol.com con productos y total, usarlos automáticamente
+    const attrItems = Array.isArray(matchedAttr?.items)
+      ? (matchedAttr.items as Array<{
+          nombre?: string;
+          qty?: number;
+          precio?: number;
+          mods?: string[];
+          notes?: string;
+        }>)
+      : [];
+
+    const amount = Math.max(
+      0,
+      Math.round(Number(input.customTotal ?? matchedAttr?.total ?? 0)),
+    );
     const prodName = input.customProductName?.trim() || "Venta por WhatsApp";
 
     const { data: newOrder, error: ordErr } = await supabase
@@ -321,10 +335,14 @@ export async function markConversationSoldAction(input: {
         stage_id: wonStage.id,
         assigned_to: user.id,
         fulfillment: "delivery",
-        delivery_fee: 0,
-        payment_method: "nequi",
+        address: matchedAttr?.address ?? null,
+        delivery_fee: matchedAttr?.delivery_fee ?? 0,
+        payment_method:
+          matchedAttr?.payment_method === "efectivo" ? "cash" : "bancolombia",
         payment_status: "paid",
-        notes: "Venta confirmada directo en chat",
+        notes: matchedAttr?.barrio
+          ? `Pedido web · Barrio: ${matchedAttr.barrio}`
+          : "Venta confirmada en chat",
       })
       .select("id, code")
       .single();
@@ -336,25 +354,47 @@ export async function markConversationSoldAction(input: {
       };
     }
 
-    const { error: itemsErr } = await supabase.from("order_items").insert({
-      order_id: newOrder.id,
-      location_id: conv.location_id,
-      product_id: null,
-      product_name: prodName,
-      quantity: 1,
-      unit_price: amount,
-    });
+    const rowsToInsert =
+      attrItems.length > 0
+        ? attrItems.map((it) => ({
+            order_id: newOrder.id,
+            location_id: conv.location_id,
+            product_id: null,
+            product_name: it.nombre || "Producto Amango",
+            quantity: Math.max(1, Math.round(Number(it.qty) || 1)),
+            unit_price: Math.max(0, Math.round(Number(it.precio) || 0)),
+            notes:
+              [...(it.mods ?? []), it.notes].filter(Boolean).join(" · ") || null,
+          }))
+        : [
+            {
+              order_id: newOrder.id,
+              location_id: conv.location_id,
+              product_id: null,
+              product_name: prodName,
+              quantity: 1,
+              unit_price: amount,
+              notes: null,
+            },
+          ];
+
+    const { error: itemsErr } = await supabase
+      .from("order_items")
+      .insert(rowsToInsert);
     if (itemsErr) return { ok: false, error: itemsErr.message };
 
     orderId = newOrder.id;
     orderCode = newOrder.code;
-    orderTotal = amount;
+    orderTotal = matchedAttr?.total ?? amount;
     createdNewOrder = true;
   }
 
+  // Al marcar venta realizada, la conversación se mantiene abierta durante los 5 min
+  // y pasa a cerrada automáticamente cuando vence esa ventana.
   const { error: convUpdErr } = await supabase
     .from("conversations")
     .update({
+      status: "open",
       sale_status: "sold",
       sale_marked_at: nowIso,
       sale_marked_by: user.id,
@@ -433,6 +473,7 @@ export async function markConversationNotSoldAction(
   const { error } = await supabase
     .from("conversations")
     .update({
+      status: "closed",
       sale_status: "not_sold",
       sale_marked_at: new Date().toISOString(),
       sale_marked_by: user.id,
@@ -489,6 +530,7 @@ export async function undoConversationSaleAction(
   const { error } = await supabase
     .from("conversations")
     .update({
+      status: "open",
       sale_status: "pending",
       sale_marked_at: null,
       sale_marked_by: null,

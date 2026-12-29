@@ -13,7 +13,6 @@ import {
   sendMessageAction,
   undoConversationSaleAction,
   updateContactAction,
-  updateConversationStatusAction,
 } from "@/app/crm-actions";
 import {
   BackIcon,
@@ -140,21 +139,14 @@ export function InboxView({
   });
   const [mobileShowChat, setMobileShowChat] = useState(Boolean(initialChatId));
   const [showProfile, setShowProfile] = useState(false);
-  const [statusFilter, setStatusFilter] = useState<
-    "all" | "open" | "pending" | "closed"
-  >("all");
+  const [statusFilter, setStatusFilter] = useState<"open" | "closed">("open");
   const [search, setSearch] = useState("");
   const [draft, setDraft] = useState("");
   const [feedback, setFeedback] = useState<string | null>(null);
   const [orderModalOpen, setOrderModalOpen] = useState(false);
   const [newChatOpen, setNewChatOpen] = useState(false);
-  const [quickSaleConv, setQuickSaleConv] = useState<InboxConversation | null>(
-    null,
-  );
-  const [quickSaleTotal, setQuickSaleTotal] = useState("");
-  const [quickSaleProduct, setQuickSaleProduct] = useState("");
   const [isPending, startTransition] = useTransition();
-  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const messagesScrollRef = useRef<HTMLDivElement>(null);
 
   // Estado formulario ficha de contacto
   const activeConv = useMemo(
@@ -200,7 +192,9 @@ export function InboxView({
   const filteredConversations = useMemo(() => {
     const q = search.trim().toLowerCase();
     return conversations.filter((c) => {
-      if (statusFilter !== "all" && c.status !== statusFilter) return false;
+      const isClosed = c.status === "closed";
+      if (statusFilter === "open" && isClosed) return false;
+      if (statusFilter === "closed" && !isClosed) return false;
       if (!q) return true;
       return (
         c.contact.full_name.toLowerCase().includes(q) ||
@@ -209,6 +203,12 @@ export function InboxView({
       );
     });
   }, [conversations, statusFilter, search]);
+
+  const openCount = useMemo(
+    () => conversations.filter((c) => c.status !== "closed").length,
+    [conversations],
+  );
+  const closedCount = conversations.length - openCount;
 
   // Mapa de pedidos parseados por conversación (guardado en BD o detectado de sus mensajes)
   const parsedOrderByConv = useMemo(() => {
@@ -235,56 +235,18 @@ export function InboxView({
     : null;
 
   function handleMarkSold(conv: InboxConversation) {
-    const parsed = parsedOrderByConv.get(conv.id);
-    const hasOpenOrder = orders.some(
-      (o) => o.contact_id === conv.contact.id && o.stage_kind === "open",
-    );
-
-    // Si hay pedido web parseado o pedido abierto, confirmar en 1 solo clic
-    if (parsed || hasOpenOrder) {
-      setFeedback(null);
-      startTransition(async () => {
-        const res = await markConversationSoldAction({
-          conversationId: conv.id,
-        });
-        if (!res.ok) {
-          setFeedback(res.error);
-        } else if (res.data) {
-          setFeedback(
-            `Venta ${res.data.orderCode} registrada (${formatCOP(res.data.total)}). +1 a ${conv.contact.full_name} · Tienes 5 min para deshacer si fue un error.`,
-          );
-        }
-        router.refresh();
-      });
-      return;
-    }
-
-    // Chat libre sin pedido web ni pedido abierto: pedir monto y producto rápido
-    setQuickSaleConv(conv);
-    setQuickSaleTotal("");
-    setQuickSaleProduct("");
-  }
-
-  function handleQuickSaleSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    if (!quickSaleConv) return;
-    const conv = quickSaleConv;
-    const totalNum = Number(quickSaleTotal) || 0;
-    const prod = quickSaleProduct.trim() || "Venta WhatsApp";
-    setQuickSaleConv(null);
     setFeedback(null);
-
     startTransition(async () => {
       const res = await markConversationSoldAction({
         conversationId: conv.id,
-        customTotal: totalNum,
-        customProductName: prod,
       });
       if (!res.ok) {
         setFeedback(res.error);
       } else if (res.data) {
         setFeedback(
-          `Venta ${res.data.orderCode} registrada (${formatCOP(res.data.total)}). +1 a ${conv.contact.full_name} · 5 min para deshacer.`,
+          res.data.total > 0
+            ? `Venta registrada (${formatCOP(res.data.total)}). +1 a ${conv.contact.full_name}. Se cerrará en 5 min.`
+            : `Venta registrada (+1 a ${conv.contact.full_name}). Se cerrará en 5 min.`,
         );
       }
       router.refresh();
@@ -307,7 +269,7 @@ export function InboxView({
       if (!res.ok) {
         setFeedback(res.error);
       } else {
-        setFeedback(`Estado de venta revertido para ${conv.contact.full_name}.`);
+        setFeedback(`Venta revertida para ${conv.contact.full_name}.`);
       }
       router.refresh();
     });
@@ -347,8 +309,12 @@ export function InboxView({
     [zones, activeConv],
   );
 
+  // Solo desplazamos el contenedor interno de mensajes (nunca la tarjeta padre)
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    const el = messagesScrollRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
   }, [activeMessages.length, activeConv?.id]);
 
   function openConversation(conv: InboxConversation) {
@@ -382,14 +348,6 @@ export function InboxView({
       } else if (res.warning) {
         setFeedback(res.warning);
       }
-      router.refresh();
-    });
-  }
-
-  function handleStatusChange(status: "open" | "pending" | "closed") {
-    if (!activeConv) return;
-    startTransition(async () => {
-      await updateConversationStatusAction(activeConv.id, status);
       router.refresh();
     });
   }
@@ -482,14 +440,14 @@ export function InboxView({
           }
         />
       ) : (
-        <Card className="grid min-h-[calc(100dvh-13.5rem)] overflow-hidden md:h-[calc(100dvh-8.5rem)] md:grid-cols-[310px_minmax(0,1fr)]">
+        <Card className="grid h-[calc(100dvh-14.5rem)] min-h-[480px] overflow-hidden md:h-[calc(100dvh-10.5rem)] md:grid-cols-[320px_minmax(0,1fr)]">
           {/* LISTA DE CONVERSACIONES */}
           <section
-            className={`flex flex-col border-r border-line bg-surface ${
+            className={`min-h-0 flex-col border-r border-line bg-surface ${
               mobileShowChat ? "hidden md:flex" : "flex"
             }`}
           >
-            <div className="space-y-2.5 border-b border-line p-3">
+            <div className="shrink-0 space-y-2.5 border-b border-line p-3">
               <div className="relative">
                 <SearchIcon className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-ink-3" />
                 <Input
@@ -500,22 +458,20 @@ export function InboxView({
                 />
               </div>
 
-              <div className="flex gap-1.5 overflow-x-auto pb-0.5">
+              <div className="grid grid-cols-2 gap-1.5">
                 {(
                   [
-                    ["all", "Todas"],
-                    ["open", "Abiertas"],
-                    ["pending", "Pendientes"],
-                    ["closed", "Cerradas"],
+                    ["open", `Abiertas (${openCount})`],
+                    ["closed", `Cerradas (${closedCount})`],
                   ] as const
                 ).map(([key, label]) => (
                   <button
                     key={key}
                     type="button"
                     onClick={() => setStatusFilter(key)}
-                    className={`cursor-pointer rounded-full px-2.5 py-1 text-[11px] font-bold whitespace-nowrap transition ${
+                    className={`cursor-pointer rounded-full px-3 py-1.5 text-xs font-bold whitespace-nowrap transition ${
                       statusFilter === key
-                        ? "bg-brand-mid text-white"
+                        ? "bg-brand-mid text-white shadow-xs"
                         : "bg-soft-green text-brand hover:bg-soft-green-hover"
                     }`}
                   >
@@ -582,11 +538,11 @@ export function InboxView({
                           compact
                           saleStatus={conv.sale_status}
                           saleMarkedAt={conv.sale_marked_at}
-                          detectedTotal={parsedPreview?.total ?? null}
                           disabled={isPending}
                           onMarkSold={() => handleMarkSold(conv)}
                           onMarkNotSold={() => handleMarkNotSold(conv)}
                           onUndo={() => handleUndoSale(conv)}
+                          onWindowExpired={() => router.refresh()}
                         />
                         <div className="flex items-center gap-1">
                           {isAdmin && (
@@ -622,7 +578,7 @@ export function InboxView({
               }`}
             >
               {/* Barra superior del chat */}
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-surface px-3.5 py-2.5">
+              <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line bg-surface px-3.5 py-2.5">
                 <div className="flex min-w-0 items-center gap-2">
                   <button
                     type="button"
@@ -654,27 +610,19 @@ export function InboxView({
                   <SaleControls
                     saleStatus={activeConv.sale_status}
                     saleMarkedAt={activeConv.sale_marked_at}
-                    detectedTotal={activeParsedOrder?.total ?? null}
                     disabled={isPending}
                     onMarkSold={() => handleMarkSold(activeConv)}
                     onMarkNotSold={() => handleMarkNotSold(activeConv)}
                     onUndo={() => handleUndoSale(activeConv)}
+                    onWindowExpired={() => router.refresh()}
                   />
 
-                  <select
-                    aria-label="Estado de la conversación"
-                    value={activeConv.status}
-                    onChange={(e) =>
-                      handleStatusChange(
-                        e.target.value as "open" | "pending" | "closed",
-                      )
-                    }
-                    className="cursor-pointer rounded-full border border-line bg-soft-green px-2.5 py-1.5 text-xs font-bold text-brand focus:outline-none"
+                  <Badge
+                    variant={activeConv.status === "closed" ? "neutral" : "green"}
+                    className="text-[11px]"
                   >
-                    <option value="open">Abierta</option>
-                    <option value="pending">Pendiente</option>
-                    <option value="closed">Cerrada</option>
-                  </select>
+                    {activeConv.status === "closed" ? "Cerrada" : "Abierta"}
+                  </Badge>
 
                   <Button
                     size="xs"
@@ -704,7 +652,7 @@ export function InboxView({
 
               {/* Resumen automático si llegó un pedido con el formato web de amangocol.com */}
               {activeParsedOrder && (
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-soft-yellow/70 px-3.5 py-2 text-xs">
+                <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line bg-soft-yellow/70 px-3.5 py-2 text-xs">
                   <div className="min-w-0">
                     <span className="font-extrabold text-brand-deep">
                       Pedido web detectado:
@@ -736,7 +684,10 @@ export function InboxView({
               {/* Cuerpo: mensajes o ficha lateral */}
               <div className="relative flex min-h-0 flex-1 overflow-hidden">
                 <div className="flex min-h-0 flex-1 flex-col">
-                  <div className="flex-1 space-y-2.5 overflow-y-auto p-4">
+                  <div
+                    ref={messagesScrollRef}
+                    className="flex-1 space-y-2.5 overflow-y-auto p-4"
+                  >
                     {activeMessages.map((m) => {
                       const isOut = m.direction === "out";
                       return (
@@ -775,11 +726,10 @@ export function InboxView({
                         </div>
                       );
                     })}
-                    <div ref={messagesEndRef} />
                   </div>
 
                   {feedback && (
-                    <div className="mx-3 mb-2 rounded-xl bg-soft-yellow px-3 py-2 text-xs font-semibold text-brand-deep">
+                    <div className="mx-3 mb-2 shrink-0 rounded-xl bg-soft-yellow px-3 py-2 text-xs font-semibold text-brand-deep">
                       {feedback}
                     </div>
                   )}
@@ -787,7 +737,7 @@ export function InboxView({
                   {/* Compositor de mensaje */}
                   <form
                     onSubmit={handleSend}
-                    className="flex items-end gap-2 border-t border-line bg-surface p-3"
+                    className="flex shrink-0 items-end gap-2 border-t border-line bg-surface p-3"
                   >
                     <textarea
                       rows={1}
@@ -1040,74 +990,6 @@ export function InboxView({
             router.refresh();
           }}
         />
-      )}
-
-      {/* Modal venta rápida para chats sin formato de pedido web */}
-      {quickSaleConv && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-brand-deep/45 p-4 backdrop-blur-xs"
-          role="dialog"
-          aria-modal="true"
-        >
-          <Card className="w-full max-w-sm p-5">
-            <div className="mb-3 flex items-center justify-between">
-              <div>
-                <h2 className="text-base font-extrabold text-ink">
-                  Confirmar venta (+1)
-                </h2>
-                <p className="text-xs text-ink-3">
-                  {quickSaleConv.contact.full_name} · Este chat no trae pedido
-                  de la web.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setQuickSaleConv(null)}
-                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full bg-soft-green text-brand"
-              >
-                <CloseIcon className="h-4 w-4" />
-              </button>
-            </div>
-            <form onSubmit={handleQuickSaleSubmit} className="space-y-3">
-              <div>
-                <FieldLabel>Producto(s) vendido(s)</FieldLabel>
-                <Input
-                  required
-                  placeholder="Ej. 1 Mangolada Grande + 1 Chamoyada"
-                  value={quickSaleProduct}
-                  onChange={(e) => setQuickSaleProduct(e.target.value)}
-                />
-              </div>
-              <div>
-                <FieldLabel>Total cobrado (COP)</FieldLabel>
-                <Input
-                  required
-                  type="number"
-                  min={0}
-                  step={500}
-                  placeholder="23000"
-                  value={quickSaleTotal}
-                  onChange={(e) => setQuickSaleTotal(e.target.value)}
-                />
-              </div>
-              <p className="text-[11px] text-ink-3">
-                Tendrás 5 minutos para deshacer esta venta si te equivocas.
-              </p>
-              <div className="flex justify-end gap-2 pt-1">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  onClick={() => setQuickSaleConv(null)}
-                >
-                  Cancelar
-                </Button>
-                <Button type="submit" disabled={isPending}>
-                  Confirmar venta
-                </Button>
-              </div>
-            </form>
-          </Card>
-        </div>
       )}
 
       {/* Modal nuevo chat manual */}

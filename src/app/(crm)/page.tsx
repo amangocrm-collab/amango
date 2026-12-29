@@ -13,6 +13,10 @@ import {
   getCurrentUser,
   getVisibleLocations,
 } from "@/lib/auth";
+import {
+  closeMaturedSoldConversations,
+  flushPendingMetaPurchases,
+} from "@/lib/meta-capi";
 import { createClient } from "@/lib/supabase/server";
 
 export const metadata: Metadata = {
@@ -24,6 +28,9 @@ export default async function BandejaPage({
 }: {
   searchParams: Promise<{ chat?: string }>;
 }) {
+  await closeMaturedSoldConversations().catch(() => {});
+  void flushPendingMetaPurchases();
+
   const [{ chat }, user, activeLocation, locations, supabase] =
     await Promise.all([
       searchParams,

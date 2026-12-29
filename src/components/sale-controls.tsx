@@ -2,7 +2,6 @@
 
 import { useEffect, useState } from "react";
 import { CheckIcon, CloseIcon } from "@/components/icons";
-import { formatCOP } from "@/lib/format";
 
 const UNDO_WINDOW_SEC = 5 * 60; // 5 minutos
 
@@ -36,21 +35,21 @@ export function SaleCounterBadge({ count }: { count: number }) {
 export function SaleControls({
   saleStatus,
   saleMarkedAt,
-  detectedTotal,
   disabled,
   compact = false,
   onMarkSold,
   onMarkNotSold,
   onUndo,
+  onWindowExpired,
 }: {
   saleStatus: "pending" | "sold" | "not_sold";
   saleMarkedAt: string | null;
-  detectedTotal?: number | null;
   disabled?: boolean;
   compact?: boolean;
   onMarkSold: () => void;
   onMarkNotSold: () => void;
   onUndo: () => void;
+  onWindowExpired?: () => void;
 }) {
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -67,13 +66,15 @@ export function SaleControls({
       setNowMs(nextNow);
       if (getRemainingSeconds(saleMarkedAt, nextNow) <= 0) {
         window.clearInterval(timer);
-        // Al cerrarse los 5 minutos, disparar el envío automático a Meta CAPI
-        void fetch("/api/meta/sync", { method: "POST" }).catch(() => {});
+        // A los 5 minutos: cierra el chat automáticamente y envía Purchase a Meta CAPI
+        void fetch("/api/meta/sync", { method: "POST" })
+          .catch(() => {})
+          .finally(() => onWindowExpired?.());
       }
     }, 1000);
 
     return () => window.clearInterval(timer);
-  }, [saleStatus, saleMarkedAt]);
+  }, [saleStatus, saleMarkedAt, onWindowExpired]);
 
   if (saleStatus === "sold") {
     return (
@@ -83,7 +84,7 @@ export function SaleControls({
       >
         <span className="inline-flex items-center gap-1 rounded-full bg-brand-mid px-2 py-0.5 text-[10px] font-extrabold text-white">
           <CheckIcon className="h-3 w-3" />
-          {remaining > 0 ? "Venta" : "Venta cerrada"}
+          Sí · Venta
         </span>
         {remaining > 0 && (
           <button
@@ -111,7 +112,7 @@ export function SaleControls({
       >
         <span className="inline-flex items-center gap-1 rounded-full bg-danger-soft px-2 py-0.5 text-[10px] font-bold text-danger">
           <CloseIcon className="h-2.5 w-2.5" />
-          No venta
+          No
         </span>
         <button
           type="button"
@@ -128,12 +129,13 @@ export function SaleControls({
     );
   }
 
-  // Estado pendiente: botones rápidos Venta / No venta
+  // Solo Sí / No directo al lado del chat, sin preguntar nada más
   return (
     <div
       className="flex items-center gap-1"
       onClick={(e) => e.stopPropagation()}
     >
+      <span className="text-[10px] font-bold text-ink-3">¿Venta?</span>
       <button
         type="button"
         disabled={disabled}
@@ -141,20 +143,13 @@ export function SaleControls({
           e.stopPropagation();
           onMarkSold();
         }}
-        className={`inline-flex cursor-pointer items-center gap-1 rounded-full bg-soft-green font-extrabold text-brand transition hover:bg-brand-mid hover:text-white disabled:opacity-50 ${
+        className={`inline-flex cursor-pointer items-center gap-0.5 rounded-full bg-soft-green font-extrabold text-brand transition hover:bg-brand-mid hover:text-white disabled:opacity-50 ${
           compact ? "px-2 py-0.5 text-[10px]" : "px-2.5 py-1 text-[11px]"
         }`}
-        title={
-          detectedTotal
-            ? `Confirmar venta de ${formatCOP(detectedTotal)}`
-            : "Marcar venta realizada (+1)"
-        }
+        title="Sí se realizó la venta (+1)"
       >
         <CheckIcon className="h-3 w-3" />
-        <span>
-          Venta
-          {!compact && detectedTotal ? ` · ${formatCOP(detectedTotal)}` : ""}
-        </span>
+        <span>Sí</span>
       </button>
 
       <button
@@ -167,7 +162,7 @@ export function SaleControls({
         className={`inline-flex cursor-pointer items-center gap-0.5 rounded-full bg-cream font-bold text-ink-3 border border-line transition hover:border-danger/30 hover:bg-danger-soft hover:text-danger disabled:opacity-50 ${
           compact ? "px-2 py-0.5 text-[10px]" : "px-2.5 py-1 text-[11px]"
         }`}
-        title="Marcar que no compró"
+        title="No se realizó la venta"
       >
         <CloseIcon className="h-2.5 w-2.5" />
         <span>No</span>

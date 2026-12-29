@@ -286,14 +286,33 @@ export async function dispatchMetaPurchaseForOrder(
 }
 
 /**
- * Envía en lote todos los pedidos confirmados cuya ventana de 5 minutos ya venció.
- * Es idempotente y seguro para llamar en segundo plano desde vistas o webhooks.
+ * Cierra automáticamente cualquier conversación marcada como vendida cuya
+ * ventana de 5 minutos ya venció (open -> closed).
+ */
+export async function closeMaturedSoldConversations(): Promise<number> {
+  const admin = createAdminClient();
+  const cutoff = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+  const { data } = await admin
+    .from("conversations")
+    .update({ status: "closed" })
+    .eq("sale_status", "sold")
+    .neq("status", "closed")
+    .lte("sale_marked_at", cutoff)
+    .select("id");
+  return data?.length ?? 0;
+}
+
+/**
+ * Envía en lote todos los pedidos confirmados cuya ventana de 5 minutos ya venció
+ * y cierra automáticamente sus conversaciones.
  */
 export async function flushPendingMetaPurchases(options?: {
   retryFailed?: boolean;
-}): Promise<{ checked: number; sent: number; failed: number }> {
+}): Promise<{ checked: number; sent: number; failed: number; closed: number }> {
+  const closed = await closeMaturedSoldConversations().catch(() => 0);
+
   const config = getMetaCapiConfig();
-  if (config.mode === "none") return { checked: 0, sent: 0, failed: 0 };
+  if (config.mode === "none") return { checked: 0, sent: 0, failed: 0, closed };
 
   const admin = createAdminClient();
   const statuses = options?.retryFailed ? ["pending", "failed"] : ["pending"];
@@ -306,7 +325,7 @@ export async function flushPendingMetaPurchases(options?: {
     .order("meta_purchase_eligible_at", { ascending: true })
     .limit(25);
 
-  if (!dueOrders?.length) return { checked: 0, sent: 0, failed: 0 };
+  if (!dueOrders?.length) return { checked: 0, sent: 0, failed: 0, closed };
 
   let sent = 0;
   let failed = 0;
@@ -318,5 +337,5 @@ export async function flushPendingMetaPurchases(options?: {
     else if (r.error) failed++;
   }
 
-  return { checked: dueOrders.length, sent, failed };
+  return { checked: dueOrders.length, sent, failed, closed };
 }
