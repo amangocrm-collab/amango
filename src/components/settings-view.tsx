@@ -1,17 +1,22 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState, useTransition } from "react";
+import { useEffect, useState, useTransition } from "react";
 import {
+  createChannelAction,
+  deleteChannelAction,
   deleteProductAction,
   deleteZoneAction,
+  disconnectChannelAction,
   saveProductAction,
   saveZoneAction,
   toggleProductAvailabilityAction,
   updateChannelZernioAction,
 } from "@/app/crm-actions";
 import {
+  CheckIcon,
   LockIcon,
+  PhoneIcon,
   PinIcon,
   PlusIcon,
   RefreshIcon,
@@ -28,7 +33,7 @@ import {
 } from "@/components/ui";
 import { formatCOP, formatDateTime } from "@/lib/format";
 
-type Tab = "general" | "menu" | "zonas" | "whatsapp";
+export type SettingsTab = "whatsapp" | "menu" | "zonas" | "general";
 
 export type SettingsLocation = {
   id: string;
@@ -93,6 +98,20 @@ export type SettingsWebhookEvent = {
   created_at: string;
 };
 
+export type PendingWhatsAppSelection = {
+  channelId: string;
+  connectionId: string;
+  completionToken: string;
+};
+
+const WA_ERROR_MESSAGES: Record<string, string> = {
+  connection_cancelled: "Cancelaste la conexión en Meta. Puedes intentarlo de nuevo cuando quieras.",
+  whatsapp_number_already_connected: "Ese número de WhatsApp ya está conectado a otra cuenta.",
+  whatsapp_coexistence_not_registered: "Ese número no está activo en la app WhatsApp Business. Prueba el modo Solo API o actívalo en WhatsApp Business primero.",
+  whatsapp_error: "Meta devolvió un error al autorizar WhatsApp. Intenta de nuevo.",
+  save_failed: "Se autorizó en Meta, pero hubo un error guardando en la base de datos. Usa 'Detectar números' para vincularlo.",
+};
+
 export function SettingsView({
   locations,
   profiles,
@@ -103,6 +122,10 @@ export function SettingsView({
   webhookEvents,
   zernioConfigured,
   webhookSecretConfigured,
+  initialTab = "whatsapp",
+  waOk = false,
+  waError = null,
+  pendingSelection = null,
 }: {
   locations: SettingsLocation[];
   profiles: SettingsProfile[];
@@ -113,10 +136,21 @@ export function SettingsView({
   webhookEvents: SettingsWebhookEvent[];
   zernioConfigured: boolean;
   webhookSecretConfigured: boolean;
+  initialTab?: SettingsTab;
+  waOk?: boolean;
+  waError?: string | null;
+  pendingSelection?: PendingWhatsAppSelection | null;
 }) {
   const router = useRouter();
-  const [tab, setTab] = useState<Tab>("menu");
-  const [notice, setNotice] = useState<string | null>(null);
+  const [tab, setTab] = useState<SettingsTab>(initialTab);
+  const [notice, setNotice] = useState<string | null>(() => {
+    if (waOk) return "¡Línea de WhatsApp conectada correctamente! Ya puedes recibir y responder mensajes desde la Bandeja.";
+    if (waError) return WA_ERROR_MESSAGES[waError] ?? `No se pudo conectar WhatsApp (${waError}).`;
+    return null;
+  });
+  const [noticeTone, setNoticeTone] = useState<"ok" | "error">(
+    waError ? "error" : "ok",
+  );
   const [isPending, startTransition] = useTransition();
 
   // Nuevo producto
@@ -130,7 +164,28 @@ export function SettingsView({
   const [zName, setZName] = useState("");
   const [zFee, setZFee] = useState("");
 
-  // Canales Zernio
+  // Nueva línea de WhatsApp
+  const [newChLoc, setNewChLoc] = useState(locations[0]?.id ?? "");
+  const [newChName, setNewChName] = useState("");
+  const [newChPhone, setNewChPhone] = useState("");
+
+  // Conexión directa WhatsApp por tarjeta
+  const [onboardingByChannel, setOnboardingByChannel] = useState<
+    Record<string, "business_app" | "api">
+  >({});
+  const [connectingChannelId, setConnectingChannelId] = useState<string | null>(
+    null,
+  );
+
+  // Selector si Meta devolvió múltiples números
+  const [selectionOptions, setSelectionOptions] = useState<
+    Array<{ id: string; label: string; phone: string | null }>
+  >([]);
+  const [selectionLoading, setSelectionLoading] = useState(
+    Boolean(pendingSelection),
+  );
+
+  // Canales Zernio (edición manual / detección)
   const [channelDrafts, setChannelDrafts] = useState<
     Record<string, { phone: string; zernioAccountId: string }>
   >(() =>
@@ -146,10 +201,124 @@ export function SettingsView({
   >([]);
   const [syncLoading, setSyncLoading] = useState(false);
 
-  const webhookUrl =
-    typeof window !== "undefined"
-      ? `${window.location.origin}/api/webhooks/zernio`
-      : "/api/webhooks/zernio";
+  useEffect(() => {
+    if (!pendingSelection) return;
+    let cancelled = false;
+
+    async function loadOptions() {
+      try {
+        const res = await fetch(
+          `/api/zernio/whatsapp/complete?connectionId=${encodeURIComponent(
+            pendingSelection!.connectionId,
+          )}`,
+        );
+        const data = (await res.json()) as {
+          options?: Array<{ id: string; label: string; phone: string | null }>;
+          error?: string;
+        };
+        if (cancelled) return;
+        if (!res.ok) {
+          setNoticeTone("error");
+          setNotice(data.error ?? "No se pudieron cargar los números de Meta.");
+        } else {
+          setSelectionOptions(data.options ?? []);
+        }
+      } catch {
+        if (!cancelled) {
+          setNoticeTone("error");
+          setNotice("Error cargando los números disponibles de WhatsApp.");
+        }
+      } finally {
+        if (!cancelled) setSelectionLoading(false);
+      }
+    }
+
+    void loadOptions();
+    return () => {
+      cancelled = true;
+    };
+  }, [pendingSelection]);
+
+  function showNotice(msg: string, tone: "ok" | "error" = "ok") {
+    setNoticeTone(tone);
+    setNotice(msg);
+  }
+
+  async function handleConnectWhatsApp(channelId: string) {
+    setConnectingChannelId(channelId);
+    setNotice(null);
+    const onboarding = onboardingByChannel[channelId] ?? "business_app";
+
+    try {
+      const res = await fetch("/api/zernio/whatsapp/connect", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ channelId, onboarding }),
+      });
+      const data = (await res.json()) as { authUrl?: string; error?: string };
+      if (!res.ok || !data.authUrl) {
+        showNotice(
+          data.error ?? "No se pudo abrir la autorización de WhatsApp.",
+          "error",
+        );
+        setConnectingChannelId(null);
+        return;
+      }
+      window.location.assign(data.authUrl);
+    } catch {
+      showNotice("Error de red iniciando la conexión con Meta/Zernio.", "error");
+      setConnectingChannelId(null);
+    }
+  }
+
+  async function handlePickOption(optionId: string) {
+    if (!pendingSelection) return;
+    setSelectionLoading(true);
+    try {
+      const res = await fetch("/api/zernio/whatsapp/complete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          channelId: pendingSelection.channelId,
+          connectionId: pendingSelection.connectionId,
+          optionId,
+          completionToken: pendingSelection.completionToken,
+        }),
+      });
+      const data = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok) {
+        showNotice(data.error ?? "No se pudo enlazar ese número.", "error");
+        setSelectionLoading(false);
+        return;
+      }
+      router.replace("/ajustes?tab=whatsapp&wa_ok=1");
+      router.refresh();
+    } catch {
+      showNotice("Error de red al confirmar el número.", "error");
+      setSelectionLoading(false);
+    }
+  }
+
+  function handleAddChannel(e: React.FormEvent) {
+    e.preventDefault();
+    startTransition(async () => {
+      const res = await createChannelAction({
+        locationId: newChLoc || locations[0]?.id || "",
+        displayName: newChName,
+        phone: newChPhone,
+      });
+      if (res.ok) {
+        setNewChName("");
+        setNewChPhone("");
+        showNotice(
+          "Línea agregada. Ahora pulsa 'Conectar WhatsApp' en su tarjeta para enlazarla con Meta.",
+        );
+        router.refresh();
+      } else {
+        showNotice(res.error, "error");
+      }
+    });
+  }
 
   function handleAddProduct(e: React.FormEvent) {
     e.preventDefault();
@@ -165,10 +334,10 @@ export function SettingsView({
         setPName("");
         setPSize("");
         setPPrice("");
-        setNotice("Producto agregado al menú.");
+        showNotice("Producto agregado al menú.");
         router.refresh();
       } else {
-        setNotice(res.error);
+        showNotice(res.error, "error");
       }
     });
   }
@@ -185,25 +354,25 @@ export function SettingsView({
       if (res.ok) {
         setZName("");
         setZFee("");
-        setNotice("Zona de domicilio guardada.");
+        showNotice("Zona de domicilio guardada.");
         router.refresh();
       } else {
-        setNotice(res.error);
+        showNotice(res.error, "error");
       }
     });
   }
 
-  function handleSaveChannel(channelId: string) {
-    const draft = channelDrafts[channelId];
-    if (!draft) return;
+  function handleSaveChannel(channelId: string, override?: { phone?: string; zernioAccountId?: string }) {
+    const draft = channelDrafts[channelId] ?? { phone: "", zernioAccountId: "" };
     startTransition(async () => {
       const res = await updateChannelZernioAction({
         channelId,
-        phone: draft.phone,
-        zernioAccountId: draft.zernioAccountId,
+        phone: override?.phone ?? draft.phone,
+        zernioAccountId: override?.zernioAccountId ?? draft.zernioAccountId,
       });
-      setNotice(
-        res.ok ? "Canal WhatsApp actualizado." : res.error,
+      showNotice(
+        res.ok ? "Línea de WhatsApp guardada." : res.error,
+        res.ok ? "ok" : "error",
       );
       router.refresh();
     });
@@ -224,27 +393,32 @@ export function SettingsView({
         error?: string;
       };
       if (!res.ok) {
-        setNotice(data.error ?? "No se pudo consultar Zernio.");
+        showNotice(data.error ?? "No se pudo consultar Zernio.", "error");
       } else {
         setRemoteChannels(data.channels ?? []);
-        setNotice(
+        showNotice(
           data.channels?.length
-            ? `Se encontraron ${data.channels.length} cuenta(s) WhatsApp en Zernio.`
-            : "Zernio respondió OK, pero aún no tienes números de WhatsApp conectados en tu cuenta.",
+            ? `Se encontraron ${data.channels.length} número(s) en tu cuenta de Zernio. Asígnalo a la sede que corresponda.`
+            : "Aún no tienes números conectados en Zernio. Pulsa 'Conectar WhatsApp' en la sede que quieras activar.",
         );
       }
     } catch {
-      setNotice("Error de red consultando Zernio.");
+      showNotice("Error de red consultando Zernio.", "error");
     } finally {
       setSyncLoading(false);
     }
   }
 
+  const connectedCount = channels.filter((c) => c.status === "connected").length;
+  const pickTargetChannel = pendingSelection
+    ? channels.find((c) => c.id === pendingSelection.channelId)
+    : null;
+
   return (
     <div>
       <PageHeader
         title="Ajustes"
-        subtitle="Gestión de menú, tarifas de domicilio por zona, WhatsApp (Zernio) y sedes."
+        subtitle="Conecta tus números de WhatsApp, edita el menú y ajusta tarifas de domicilio."
         badge={
           <Badge variant="mango">
             <LockIcon className="h-3 w-3" />
@@ -257,9 +431,9 @@ export function SettingsView({
       <div className="mb-5 flex gap-1.5 overflow-x-auto pb-1">
         {(
           [
+            ["whatsapp", `WhatsApp (${connectedCount}/${channels.length})`],
             ["menu", `Menú (${products.length})`],
             ["zonas", `Zonas domicilio (${zones.length})`],
-            ["whatsapp", "WhatsApp · Zernio"],
             ["general", "Sedes y equipo"],
           ] as const
         ).map(([key, label]) => (
@@ -282,8 +456,415 @@ export function SettingsView({
       </div>
 
       {notice && (
-        <div className="mb-4 rounded-2xl bg-soft-yellow px-4 py-2.5 text-xs font-bold text-brand-deep">
+        <div
+          className={`mb-4 rounded-2xl px-4 py-3 text-xs font-bold ${
+            noticeTone === "error"
+              ? "border border-danger/20 bg-danger-soft text-danger"
+              : "bg-soft-yellow text-brand-deep"
+          }`}
+        >
           {notice}
+        </div>
+      )}
+
+      {/* TAB: WHATSAPP DIRECTO DESDE EL CRM */}
+      {tab === "whatsapp" && (
+        <div className="space-y-5">
+          {/* Selector automático cuando Meta devuelve varios números */}
+          {pendingSelection && (
+            <Card className="border-2 border-mango bg-soft-yellow/60 p-5">
+              <h2 className="text-sm font-extrabold text-brand-deep">
+                Elige el número de WhatsApp para{" "}
+                {pickTargetChannel?.display_name ?? "esta sede"}
+              </h2>
+              <p className="mt-1 text-xs text-ink-2">
+                Tu cuenta de Meta tiene varios números disponibles. Toca el que
+                quieres enlazar:
+              </p>
+              {selectionLoading ? (
+                <p className="mt-3 text-xs font-bold text-brand">
+                  Cargando números...
+                </p>
+              ) : (
+                <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                  {selectionOptions.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => handlePickOption(opt.id)}
+                      className="flex cursor-pointer items-center justify-between rounded-2xl border border-line bg-surface p-3.5 text-left transition hover:border-brand-mid"
+                    >
+                      <div>
+                        <p className="text-sm font-extrabold text-ink">
+                          {opt.label}
+                        </p>
+                        {opt.phone && (
+                          <p className="text-xs font-semibold text-brand">
+                            {opt.phone}
+                          </p>
+                        )}
+                      </div>
+                      <Badge variant="whatsapp">Elegir</Badge>
+                    </button>
+                  ))}
+                  {selectionOptions.length === 0 && (
+                    <p className="text-xs text-danger">
+                      No se encontraron números disponibles en esa sesión.
+                    </p>
+                  )}
+                </div>
+              )}
+            </Card>
+          )}
+
+          {/* Tarjetas de conexión directa por sede */}
+          <div className="grid gap-4 lg:grid-cols-2">
+            {channels.map((ch) => {
+              const draft = channelDrafts[ch.id] ?? {
+                phone: ch.phone,
+                zernioAccountId: ch.zernio_account_id ?? "",
+              };
+              const onboarding =
+                onboardingByChannel[ch.id] ?? "business_app";
+              const isConnected =
+                ch.status === "connected" && Boolean(ch.zernio_account_id);
+              const isConnecting = connectingChannelId === ch.id;
+
+              return (
+                <Card key={ch.id} className="flex flex-col justify-between p-5">
+                  <div>
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="text-[11px] font-extrabold tracking-wider text-ink-3 uppercase">
+                          {ch.location_name}
+                        </p>
+                        <h3 className="text-base font-extrabold text-ink">
+                          {ch.display_name}
+                        </h3>
+                        <p className="mt-0.5 flex items-center gap-1.5 text-xs font-bold text-brand">
+                          <PhoneIcon className="h-3.5 w-3.5" />
+                          {ch.phone}
+                        </p>
+                      </div>
+                      <Badge variant={isConnected ? "whatsapp" : "warning"}>
+                        {isConnected ? (
+                          <>
+                            <CheckIcon className="h-3 w-3" /> Conectado
+                          </>
+                        ) : (
+                          "Sin conectar"
+                        )}
+                      </Badge>
+                    </div>
+
+                    {/* Modo de conexión */}
+                    <div className="mt-4">
+                      <FieldLabel>Cómo quieres conectar este número</FieldLabel>
+                      <div className="grid gap-1.5 sm:grid-cols-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setOnboardingByChannel((prev) => ({
+                              ...prev,
+                              [ch.id]: "business_app",
+                            }))
+                          }
+                          className={`cursor-pointer rounded-xl border px-3 py-2 text-left text-xs transition ${
+                            onboarding === "business_app"
+                              ? "border-brand-mid bg-soft-green font-bold text-brand"
+                              : "border-line bg-cream text-ink-2"
+                          }`}
+                        >
+                          <p className="font-extrabold">📱 Con app en celular</p>
+                          <p className="mt-0.5 text-[11px] opacity-80">
+                            Sigues usando WhatsApp Business y sincronizas por QR
+                          </p>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setOnboardingByChannel((prev) => ({
+                              ...prev,
+                              [ch.id]: "api",
+                            }))
+                          }
+                          className={`cursor-pointer rounded-xl border px-3 py-2 text-left text-xs transition ${
+                            onboarding === "api"
+                              ? "border-brand-mid bg-soft-green font-bold text-brand"
+                              : "border-line bg-cream text-ink-2"
+                          }`}
+                        >
+                          <p className="font-extrabold">☁️ Solo API / Nuevo</p>
+                          <p className="mt-0.5 text-[11px] opacity-80">
+                            Número dedicado exclusivo para el CRM
+                          </p>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Acciones principales */}
+                  <div className="mt-4 space-y-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        disabled={!zernioConfigured || isConnecting}
+                        onClick={() => handleConnectWhatsApp(ch.id)}
+                        className="flex-1"
+                      >
+                        {isConnecting
+                          ? "Abriendo Meta..."
+                          : isConnected
+                            ? "Reconectar WhatsApp"
+                            : "Conectar WhatsApp"}
+                      </Button>
+
+                      {isConnected && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="danger"
+                          disabled={isPending}
+                          onClick={() =>
+                            startTransition(async () => {
+                              const res = await disconnectChannelAction(ch.id);
+                              showNotice(
+                                res.ok
+                                  ? "Línea desconectada del CRM."
+                                  : res.error,
+                                res.ok ? "ok" : "error",
+                              );
+                              router.refresh();
+                            })
+                          }
+                        >
+                          Desconectar
+                        </Button>
+                      )}
+
+                      {channels.length > 2 && !isConnected && (
+                        <button
+                          type="button"
+                          aria-label="Eliminar línea"
+                          disabled={isPending}
+                          onClick={() =>
+                            startTransition(async () => {
+                              const res = await deleteChannelAction(ch.id);
+                              showNotice(
+                                res.ok ? "Línea eliminada." : res.error,
+                                res.ok ? "ok" : "error",
+                              );
+                              router.refresh();
+                            })
+                          }
+                          className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-full text-ink-3 hover:bg-danger-soft hover:text-danger"
+                        >
+                          <TrashIcon className="h-4 w-4" />
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Ajuste manual opcional */}
+                    <details className="rounded-xl bg-cream/80 px-3 py-2 text-xs">
+                      <summary className="cursor-pointer font-bold text-ink-2">
+                        Editar número o vincular manualmente
+                      </summary>
+                      <div className="mt-2.5 space-y-2">
+                        <div>
+                          <FieldLabel>Teléfono</FieldLabel>
+                          <Input
+                            value={draft.phone}
+                            onChange={(e) =>
+                              setChannelDrafts((prev) => ({
+                                ...prev,
+                                [ch.id]: { ...draft, phone: e.target.value },
+                              }))
+                            }
+                          />
+                        </div>
+                        <div>
+                          <FieldLabel>Account ID (opcional)</FieldLabel>
+                          <Input
+                            placeholder="Se llena solo al conectar arriba"
+                            value={draft.zernioAccountId}
+                            onChange={(e) =>
+                              setChannelDrafts((prev) => ({
+                                ...prev,
+                                [ch.id]: {
+                                  ...draft,
+                                  zernioAccountId: e.target.value,
+                                },
+                              }))
+                            }
+                          />
+                        </div>
+                        <Button
+                          size="xs"
+                          variant="soft"
+                          disabled={isPending}
+                          onClick={() => handleSaveChannel(ch.id)}
+                        >
+                          Guardar datos
+                        </Button>
+                      </div>
+                    </details>
+                  </div>
+                </Card>
+              );
+            })}
+          </div>
+
+          {/* Agregar otra línea de WhatsApp */}
+          <Card className="p-5">
+            <h2 className="mb-1 text-sm font-extrabold text-ink">
+              Agregar otro número de WhatsApp
+            </h2>
+            <p className="mb-3 text-xs text-ink-3">
+              Registra una línea nueva para cualquiera de tus sedes y luego pulsa{" "}
+              <strong>Conectar WhatsApp</strong> en su tarjeta.
+            </p>
+            <form
+              onSubmit={handleAddChannel}
+              className="grid gap-3 sm:grid-cols-4"
+            >
+              <div>
+                <FieldLabel>Sede</FieldLabel>
+                <Select
+                  value={newChLoc}
+                  onChange={(e) => setNewChLoc(e.target.value)}
+                >
+                  {locations.map((l) => (
+                    <option key={l.id} value={l.id}>
+                      {l.name}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              <div>
+                <FieldLabel>Nombre de la línea</FieldLabel>
+                <Input
+                  required
+                  placeholder="Ej. WhatsApp Domicilios 76"
+                  value={newChName}
+                  onChange={(e) => setNewChName(e.target.value)}
+                />
+              </div>
+              <div>
+                <FieldLabel>Número WhatsApp</FieldLabel>
+                <Input
+                  required
+                  placeholder="Ej. +57 300 123 4567"
+                  value={newChPhone}
+                  onChange={(e) => setNewChPhone(e.target.value)}
+                />
+              </div>
+              <div className="flex items-end">
+                <Button type="submit" disabled={isPending} className="w-full">
+                  <PlusIcon className="h-4 w-4" />
+                  Agregar línea
+                </Button>
+              </div>
+            </form>
+          </Card>
+
+          {/* Sincronización y estado del webhook */}
+          <Card className="p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-extrabold text-ink">
+                  Estado de recepción de mensajes
+                </h2>
+                <p className="mt-0.5 text-xs text-ink-3">
+                  Los mensajes entrantes llegan automáticamente a este CRM por
+                  Zernio API v2.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge variant={zernioConfigured ? "whatsapp" : "danger"}>
+                  Zernio: {zernioConfigured ? "Activo" : "Sin clave"}
+                </Badge>
+                <Badge variant={webhookSecretConfigured ? "green" : "warning"}>
+                  Webhook firmado: {webhookSecretConfigured ? "Sí" : "Pendiente"}
+                </Badge>
+                <Button
+                  size="xs"
+                  variant="soft"
+                  onClick={detectZernioChannels}
+                  disabled={syncLoading || !zernioConfigured}
+                >
+                  <RefreshIcon className="h-3.5 w-3.5" />
+                  {syncLoading ? "Buscando..." : "Importar ya conectados"}
+                </Button>
+              </div>
+            </div>
+
+            {remoteChannels.length > 0 && (
+              <div className="mt-4 space-y-2 rounded-2xl bg-soft-green/60 p-3.5 text-xs">
+                <p className="font-extrabold text-brand">
+                  Números ya activos en tu cuenta Zernio (vincúlalos en 1 clic):
+                </p>
+                {remoteChannels.map((rc) => (
+                  <div
+                    key={rc.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-surface p-3"
+                  >
+                    <div>
+                      <p className="font-extrabold text-ink">{rc.label}</p>
+                      <p className="text-[11px] text-ink-3">
+                        {rc.phone ?? rc.id} · {rc.status}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {channels.map((ch) => (
+                        <Button
+                          key={ch.id}
+                          size="xs"
+                          variant="mango"
+                          disabled={isPending}
+                          onClick={() =>
+                            handleSaveChannel(ch.id, {
+                              phone: rc.phone ?? ch.phone,
+                              zernioAccountId: rc.id,
+                            })
+                          }
+                        >
+                          Usar en {ch.location_name.replace(/^Sede\s+/i, "")}
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {webhookEvents.length > 0 && (
+              <div className="mt-4 border-t border-line pt-3">
+                <p className="mb-2 text-[11px] font-extrabold tracking-wider text-ink-3 uppercase">
+                  Últimos eventos recibidos
+                </p>
+                <div className="space-y-1.5">
+                  {webhookEvents.slice(0, 5).map((ev) => (
+                    <div
+                      key={ev.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-cream px-3 py-2 text-xs"
+                    >
+                      <div>
+                        <span className="font-bold text-ink">
+                          {ev.event_type}
+                        </span>
+                        <span className="ml-2 text-ink-3">
+                          {formatDateTime(ev.created_at)}
+                        </span>
+                      </div>
+                      <Badge variant={ev.error ? "danger" : "green"}>
+                        {ev.error ? ev.error : "OK"}
+                      </Badge>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </Card>
         </div>
       )}
 
@@ -496,164 +1077,6 @@ export function SettingsView({
               );
             })}
           </div>
-        </div>
-      )}
-
-      {/* TAB: WHATSAPP / ZERNIO */}
-      {tab === "whatsapp" && (
-        <div className="space-y-5">
-          <Card className="p-5">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <h2 className="text-sm font-extrabold text-ink">
-                  Estado de Zernio API v2
-                </h2>
-                <p className="mt-1 text-xs text-ink-3">
-                  Configura el webhook en tu panel de Zernio apuntando a esta URL
-                  (evento <code>message.received</code>):
-                </p>
-                <p className="mt-2 rounded-xl bg-cream px-3 py-2 font-mono text-xs text-brand select-all">
-                  {webhookUrl}
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <Badge variant={zernioConfigured ? "whatsapp" : "danger"}>
-                  API Key: {zernioConfigured ? "Lista" : "Falta"}
-                </Badge>
-                <Badge variant={webhookSecretConfigured ? "green" : "warning"}>
-                  HMAC Secret: {webhookSecretConfigured ? "Activo" : "Pendiente"}
-                </Badge>
-              </div>
-            </div>
-
-            <div className="mt-4 flex flex-wrap items-center gap-2">
-              <Button
-                size="sm"
-                variant="soft"
-                onClick={detectZernioChannels}
-                disabled={syncLoading || !zernioConfigured}
-              >
-                <RefreshIcon className="h-3.5 w-3.5" />
-                {syncLoading
-                  ? "Consultando Zernio..."
-                  : "Detectar números en Zernio"}
-              </Button>
-            </div>
-
-            {remoteChannels.length > 0 && (
-              <div className="mt-3 space-y-1.5 rounded-2xl bg-soft-green/60 p-3 text-xs">
-                <p className="font-extrabold text-brand">
-                  Cuentas WhatsApp encontradas en Zernio (copia el ID en su sede):
-                </p>
-                {remoteChannels.map((rc) => (
-                  <div
-                    key={rc.id}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-surface px-3 py-2"
-                  >
-                    <span>
-                      <strong>{rc.label}</strong>
-                      {rc.phone ? ` · ${rc.phone}` : ""} ({rc.status})
-                    </span>
-                    <code className="rounded bg-cream px-2 py-0.5 text-[11px] font-bold text-brand select-all">
-                      {rc.id}
-                    </code>
-                  </div>
-                ))}
-              </div>
-            )}
-          </Card>
-
-          <div className="grid gap-4 lg:grid-cols-2">
-            {channels.map((ch) => {
-              const draft = channelDrafts[ch.id] ?? {
-                phone: ch.phone,
-                zernioAccountId: ch.zernio_account_id ?? "",
-              };
-              return (
-                <Card key={ch.id} className="p-5">
-                  <div className="mb-3 flex items-center justify-between">
-                    <h3 className="text-sm font-extrabold text-ink">
-                      {ch.display_name}
-                    </h3>
-                    <Badge
-                      variant={
-                        ch.status === "connected" ? "whatsapp" : "warning"
-                      }
-                    >
-                      {ch.status === "connected" ? "Conectado" : "Modo local"}
-                    </Badge>
-                  </div>
-                  <div className="space-y-3">
-                    <div>
-                      <FieldLabel>Teléfono WhatsApp</FieldLabel>
-                      <Input
-                        value={draft.phone}
-                        onChange={(e) =>
-                          setChannelDrafts((prev) => ({
-                            ...prev,
-                            [ch.id]: { ...draft, phone: e.target.value },
-                          }))
-                        }
-                      />
-                    </div>
-                    <div>
-                      <FieldLabel>Zernio Account ID</FieldLabel>
-                      <Input
-                        placeholder="Pega aquí el accountId de Zernio"
-                        value={draft.zernioAccountId}
-                        onChange={(e) =>
-                          setChannelDrafts((prev) => ({
-                            ...prev,
-                            [ch.id]: {
-                              ...draft,
-                              zernioAccountId: e.target.value,
-                            },
-                          }))
-                        }
-                      />
-                    </div>
-                    <Button
-                      size="sm"
-                      disabled={isPending}
-                      onClick={() => handleSaveChannel(ch.id)}
-                    >
-                      Guardar conexión
-                    </Button>
-                  </div>
-                </Card>
-              );
-            })}
-          </div>
-
-          <Card className="p-5">
-            <h3 className="mb-2 text-sm font-extrabold text-ink">
-              Últimos eventos de webhook recibidos
-            </h3>
-            {webhookEvents.length === 0 ? (
-              <p className="text-xs text-ink-3">
-                Todavía no se ha recibido ningún webhook de Zernio.
-              </p>
-            ) : (
-              <div className="space-y-2">
-                {webhookEvents.map((ev) => (
-                  <div
-                    key={ev.id}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-cream px-3 py-2 text-xs"
-                  >
-                    <div>
-                      <span className="font-bold text-ink">{ev.event_type}</span>
-                      <span className="ml-2 text-ink-3">
-                        {formatDateTime(ev.created_at)}
-                      </span>
-                    </div>
-                    <Badge variant={ev.error ? "danger" : "green"}>
-                      {ev.error ? ev.error : "Procesado"}
-                    </Badge>
-                  </div>
-                ))}
-              </div>
-            )}
-          </Card>
         </div>
       )}
 

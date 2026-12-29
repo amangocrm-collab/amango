@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import {
   InboxView,
   type InboxConversation,
@@ -44,7 +45,7 @@ export default async function BandejaPage({
     convQuery = convQuery.eq("location_id", activeLocation.id);
   }
 
-  const [{ data: rawConvs }, { data: rawProducts }, { data: rawZones }] =
+  const [{ data: rawConvs }, { data: rawProducts }, { data: rawZones }, { data: rawChannels }] =
     await Promise.all([
       convQuery,
       supabase
@@ -55,7 +56,12 @@ export default async function BandejaPage({
         .from("delivery_zones")
         .select("id, location_id, name, fee, is_active")
         .order("fee"),
+      supabase.from("channels").select("id, status, zernio_account_id"),
     ]);
+
+  const hasConnectedWhatsApp = (rawChannels ?? []).some(
+    (ch) => ch.status === "connected" && Boolean(ch.zernio_account_id),
+  );
 
   const conversations: InboxConversation[] = (rawConvs ?? [])
     .filter((c) => Boolean(c.contacts))
@@ -134,16 +140,33 @@ export default async function BandejaPage({
   const zones: ZoneOption[] = rawZones ?? [];
 
   return (
-    <InboxView
-      conversations={conversations}
-      messages={messages}
-      notes={notes}
-      orders={orders}
-      products={products}
-      zones={zones}
-      locations={locations}
-      isAdmin={user.role === "admin"}
-      initialChatId={chat ?? null}
-    />
+    <div>
+      {user.role === "admin" && !hasConnectedWhatsApp && (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-mango/60 bg-soft-yellow px-4 py-2.5 text-xs">
+          <p className="font-bold text-brand-deep">
+            Conecta los números de WhatsApp de tus sedes directamente desde aquí
+            para empezar a recibir mensajes reales.
+          </p>
+          <Link
+            href="/ajustes?tab=whatsapp"
+            className="rounded-full bg-brand-mid px-3 py-1.5 font-extrabold text-white transition hover:brightness-105"
+          >
+            Conectar WhatsApp →
+          </Link>
+        </div>
+      )}
+
+      <InboxView
+        conversations={conversations}
+        messages={messages}
+        notes={notes}
+        orders={orders}
+        products={products}
+        zones={zones}
+        locations={locations}
+        isAdmin={user.role === "admin"}
+        initialChatId={chat ?? null}
+      />
+    </div>
   );
 }

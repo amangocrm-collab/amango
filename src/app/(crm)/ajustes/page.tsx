@@ -1,11 +1,13 @@
 import type { Metadata } from "next";
 import {
   SettingsView,
+  type PendingWhatsAppSelection,
   type SettingsCategory,
   type SettingsChannel,
   type SettingsLocation,
   type SettingsProduct,
   type SettingsProfile,
+  type SettingsTab,
   type SettingsWebhookEvent,
   type SettingsZone,
 } from "@/components/settings-view";
@@ -17,9 +19,20 @@ export const metadata: Metadata = {
   title: "Ajustes",
 };
 
-export default async function AjustesPage() {
+export default async function AjustesPage({
+  searchParams,
+}: {
+  searchParams: Promise<{
+    tab?: string;
+    wa_ok?: string;
+    wa_error?: string;
+    pick_channel?: string;
+    connectionId?: string;
+    completionToken?: string;
+  }>;
+}) {
   await requireAdmin();
-  const supabase = await createClient();
+  const [params, supabase] = await Promise.all([searchParams, createClient()]);
 
   const [
     { data: rawLocations },
@@ -55,7 +68,9 @@ export default async function AjustesPage() {
       .order("fee"),
     supabase
       .from("channels")
-      .select("id, location_id, display_name, phone, zernio_account_id, status, locations ( name )")
+      .select(
+        "id, location_id, display_name, phone, zernio_account_id, status, locations ( name )",
+      )
       .order("display_name"),
     supabase
       .from("webhook_events")
@@ -104,6 +119,23 @@ export default async function AjustesPage() {
   }));
   const webhookEvents: SettingsWebhookEvent[] = rawEvents ?? [];
 
+  const initialTab: SettingsTab =
+    params.tab === "menu" ||
+    params.tab === "zonas" ||
+    params.tab === "general" ||
+    params.tab === "whatsapp"
+      ? params.tab
+      : "whatsapp";
+
+  const pendingSelection: PendingWhatsAppSelection | null =
+    params.pick_channel && params.connectionId
+      ? {
+          channelId: params.pick_channel,
+          connectionId: params.connectionId,
+          completionToken: params.completionToken ?? "",
+        }
+      : null;
+
   return (
     <SettingsView
       locations={locations}
@@ -115,6 +147,10 @@ export default async function AjustesPage() {
       webhookEvents={webhookEvents}
       zernioConfigured={isZernioConfigured()}
       webhookSecretConfigured={Boolean(process.env.ZERNIO_WEBHOOK_SECRET)}
+      initialTab={initialTab}
+      waOk={params.wa_ok === "1"}
+      waError={params.wa_error ?? null}
+      pendingSelection={pendingSelection}
     />
   );
 }

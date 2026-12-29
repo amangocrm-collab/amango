@@ -2,7 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { normalizePhone } from "@/lib/format";
 import { notifyLocationPush } from "@/lib/push";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { verifyZernioSignature } from "@/lib/zernio";
+import { verifyZernioWebhook } from "@/lib/zernio";
 
 export const runtime = "nodejs";
 
@@ -13,16 +13,15 @@ function str(val: unknown): string {
 }
 
 /**
- * Webhook de entrada de Zernio (WhatsApp).
- * 1. Valida firma HMAC-SHA256 (`X-Zernio-Signature`).
- * 2. Deduplica por `X-Zernio-Event-Id` en `webhook_events`.
- * 3. Crea/actualiza contacto, conversación y mensaje, y dispara push a la sede.
+ * Webhook de entrada de Zernio (compatible con API v2 Standard Webhooks y v1).
+ * 1. Valida firma HMAC (`webhook-signature` en v2 o `X-Zernio-Signature` en v1).
+ * 2. Deduplica atómicamente en `webhook_events` usando `webhook-id` / `id`.
+ * 3. Crea o actualiza contacto, conversación y mensaje, y envía alerta push a la sede.
  */
 export async function POST(request: NextRequest) {
   const rawBody = await request.text();
-  const signature = request.headers.get("x-zernio-signature");
 
-  if (!verifyZernioSignature(rawBody, signature)) {
+  if (!verifyZernioWebhook(rawBody, request.headers)) {
     return NextResponse.json({ error: "Invalid signature" }, { status: 401 });
   }
 
@@ -34,11 +33,15 @@ export async function POST(request: NextRequest) {
   }
 
   const eventId =
+    request.headers.get("webhook-id") ||
     request.headers.get("x-zernio-event-id") ||
     str(payload.id) ||
     crypto.randomUUID();
   const eventType =
-    request.headers.get("x-zernio-event") || str(payload.event) || "unknown";
+    str(payload.type) ||
+    request.headers.get("x-zernio-event") ||
+    str(payload.event) ||
+    "unknown";
 
   const admin = createAdminClient();
 
@@ -73,13 +76,21 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    const msgObj = (payload.message ?? payload.data ?? {}) as UnknownRecord;
-    const senderObj = (msgObj.sender ?? payload.sender ?? {}) as UnknownRecord;
-    const convObj = (payload.conversation ?? msgObj.conversation ?? {}) as UnknownRecord;
+    // Soportar tanto formato v2 (data.object / data.conversation) como v1 (message / account)
+    const dataObj = (payload.data ?? {}) as UnknownRecord;
+    const v2Object = (dataObj.object ?? {}) as UnknownRecord;
+    const v2Conv = (dataObj.conversation ?? {}) as UnknownRecord;
+    const v1Msg = (payload.message ?? {}) as UnknownRecord;
+    const v1Account = (payload.account ?? {}) as UnknownRecord;
+    const v1Sender = (v1Msg.sender ?? payload.sender ?? {}) as UnknownRecord;
+    const v1Conv = (payload.conversation ?? v1Msg.conversation ?? {}) as UnknownRecord;
+
+    const isV2 = Boolean(payload.apiVersion === 2 || dataObj.object);
+    const msgObj = isV2 ? v2Object : v1Msg;
 
     const platform = (
       str(msgObj.platform) ||
-      str(convObj.platform) ||
+      str(v1Conv.platform) ||
       "whatsapp"
     ).toLowerCase();
 
@@ -93,27 +104,50 @@ export async function POST(request: NextRequest) {
     }
 
     const accountId =
+      str(v2Object.accountId) ||
+      str(v1Account.accountId) ||
       str(payload.accountId) ||
-      str(msgObj.accountId) ||
-      str(convObj.accountId);
+      str(v1Msg.accountId) ||
+      str(v1Conv.accountId);
+
     const zernioConvId =
-      str(convObj.id) ||
-      str(msgObj.conversationId) ||
+      str(v2Conv.id) ||
+      str(v2Object.conversationId) ||
+      str(v1Conv.id) ||
+      str(v1Msg.conversationId) ||
       str(payload.conversationId) ||
       null;
-    const zernioMsgId =
-      str(msgObj.id) || str(msgObj.messageId) || eventId;
-    const bodyText =
-      str(msgObj.text) || str(msgObj.body) || str(msgObj.content) || "[Archivo adjunto]";
-    const rawPhone =
-      str(senderObj.phone) ||
-      str(senderObj.phoneNumber) ||
-      str(senderObj.id) ||
-      str(msgObj.from);
-    const senderName =
-      str(senderObj.name) || str(senderObj.displayName) || rawPhone || "Cliente WhatsApp";
 
-    const phone = normalizePhone(rawPhone) || rawPhone;
+    const zernioMsgId =
+      str(dataObj.zernioMessageId) ||
+      str(msgObj.id) ||
+      str(msgObj.messageId) ||
+      eventId;
+
+    const bodyText =
+      str(msgObj.message) ||
+      str(msgObj.text) ||
+      str(msgObj.body) ||
+      str(msgObj.content) ||
+      "[Archivo adjunto]";
+
+    const rawPhone =
+      str(v2Object.senderPhoneNumber) ||
+      str(v2Object.senderId) ||
+      str(v2Conv.participantId) ||
+      str(v1Sender.phone) ||
+      str(v1Sender.phoneNumber) ||
+      str(v1Sender.id) ||
+      str(v1Msg.from);
+
+    const senderName =
+      str(v2Object.senderName) ||
+      str(v1Sender.name) ||
+      str(v1Sender.displayName) ||
+      rawPhone ||
+      "Cliente WhatsApp";
+
+    const phone = normalizePhone(rawPhone) || rawPhone || "Desconocido";
 
     // Buscar canal por zernio_account_id o fallback al primer canal
     let channelQuery = admin
@@ -153,7 +187,9 @@ export async function POST(request: NextRequest) {
       .select("id, full_name")
       .single();
 
-    if (contactErr || !contact) throw contactErr ?? new Error("Error guardando contacto");
+    if (contactErr || !contact) {
+      throw contactErr ?? new Error("Error guardando contacto");
+    }
 
     // 2. Buscar o crear conversación
     let convId: string | null = null;
@@ -197,7 +233,9 @@ export async function POST(request: NextRequest) {
         })
         .select("id")
         .single();
-      if (convErr || !newConv) throw convErr ?? new Error("Error creando conversación");
+      if (convErr || !newConv) {
+        throw convErr ?? new Error("Error creando conversación");
+      }
       convId = newConv.id;
     }
 
@@ -208,7 +246,9 @@ export async function POST(request: NextRequest) {
       direction: "in",
       sender_type: "contact",
       body: bodyText,
-      media: Array.isArray(msgObj.attachments) ? (msgObj.attachments as never) : [],
+      media: Array.isArray(msgObj.attachments)
+        ? (msgObj.attachments as never)
+        : [],
       zernio_message_id: zernioMsgId,
       status: "received",
     });
@@ -229,7 +269,8 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ ok: true, conversationId: convId });
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Error procesando webhook";
+    const message =
+      err instanceof Error ? err.message : "Error procesando webhook";
     await admin
       .from("webhook_events")
       .update({ error: message })
@@ -239,5 +280,10 @@ export async function POST(request: NextRequest) {
 }
 
 export async function GET() {
-  return NextResponse.json({ status: "ok", channel: "whatsapp", provider: "zernio" });
+  return NextResponse.json({
+    status: "ok",
+    channel: "whatsapp",
+    provider: "zernio",
+    apiVersion: 2,
+  });
 }

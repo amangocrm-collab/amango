@@ -627,3 +627,72 @@ export async function updateChannelZernioAction(input: {
   revalidatePath("/");
   return { ok: true };
 }
+
+export async function createChannelAction(input: {
+  locationId: string;
+  displayName: string;
+  phone: string;
+}): Promise<ActionResult<{ id: string }>> {
+  await requireAdmin();
+  const displayName = input.displayName.trim();
+  const phone = normalizePhone(input.phone) || input.phone.trim();
+  if (!input.locationId || !displayName || !phone) {
+    return { ok: false, error: "Completa sede, nombre y teléfono WhatsApp." };
+  }
+
+  const supabase = await createClient();
+  const { data, error } = await supabase
+    .from("channels")
+    .insert({
+      location_id: input.locationId,
+      platform: "whatsapp",
+      display_name: displayName,
+      phone,
+      status: "pending",
+    })
+    .select("id")
+    .single();
+
+  if (error || !data) {
+    return {
+      ok: false,
+      error: error?.message ?? "No se pudo agregar la línea de WhatsApp.",
+    };
+  }
+  revalidatePath("/ajustes");
+  revalidatePath("/");
+  return { ok: true, data };
+}
+
+export async function disconnectChannelAction(
+  channelId: string,
+): Promise<ActionResult> {
+  await requireAdmin();
+  const supabase = await createClient();
+  const { error } = await supabase
+    .from("channels")
+    .update({ zernio_account_id: null, status: "pending" })
+    .eq("id", channelId);
+  if (error) return { ok: false, error: error.message };
+  revalidatePath("/ajustes");
+  revalidatePath("/");
+  return { ok: true };
+}
+
+export async function deleteChannelAction(
+  channelId: string,
+): Promise<ActionResult> {
+  await requireAdmin();
+  const supabase = await createClient();
+  const { error } = await supabase.from("channels").delete().eq("id", channelId);
+  if (error) {
+    return {
+      ok: false,
+      error:
+        "No se puede eliminar esta línea porque ya tiene conversaciones asociadas.",
+    };
+  }
+  revalidatePath("/ajustes");
+  revalidatePath("/");
+  return { ok: true };
+}
