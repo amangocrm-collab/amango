@@ -36,7 +36,7 @@ export default async function BandejaPage({
   let convQuery = supabase
     .from("conversations")
     .select(
-      "id, location_id, status, unread_count, last_message_at, last_message_preview, locations ( name ), channels ( status, zernio_account_id ), contacts ( id, location_id, full_name, phone, tags, default_address, default_zone_id, orders_count, total_spent )",
+      "id, location_id, status, unread_count, last_message_at, last_message_preview, sale_status, sale_marked_at, parsed_order, locations ( name ), channels ( status, zernio_account_id ), contacts ( id, location_id, full_name, phone, tags, default_address, default_zone_id, orders_count, total_spent )",
     )
     .order("last_message_at", { ascending: false })
     .limit(60);
@@ -74,6 +74,10 @@ export default async function BandejaPage({
       unread_count: c.unread_count,
       last_message_at: c.last_message_at,
       last_message_preview: c.last_message_preview,
+      sale_status: c.sale_status,
+      sale_marked_at: c.sale_marked_at,
+      parsed_order:
+        (c.parsed_order as InboxConversation["parsed_order"]) ?? null,
       contact: c.contacts!,
     }));
 

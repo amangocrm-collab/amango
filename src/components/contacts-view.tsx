@@ -25,6 +25,7 @@ import {
   type CatalogProduct,
   type ZoneOption,
 } from "@/components/order-creator-modal";
+import { SaleCounterBadge } from "@/components/sale-controls";
 import {
   Badge,
   Button,
@@ -284,9 +285,12 @@ export function ContactsView({
             >
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
-                  <p className="truncate text-sm font-extrabold text-ink">
-                    {c.full_name}
-                  </p>
+                  <div className="flex items-center gap-1.5">
+                    <p className="truncate text-sm font-extrabold text-ink">
+                      {c.full_name}
+                    </p>
+                    <SaleCounterBadge count={c.orders_count} />
+                  </div>
                   <p className="mt-0.5 flex items-center gap-1 text-xs text-ink-2">
                     <PhoneIcon className="h-3 w-3 text-brand" />
                     {c.phone}

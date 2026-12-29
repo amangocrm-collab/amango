@@ -4,6 +4,10 @@ import { revalidatePath } from "next/cache";
 import { getCurrentUser, requireAdmin } from "@/lib/auth";
 import type { Database } from "@/lib/database.types";
 import { normalizePhone } from "@/lib/format";
+import {
+  parseAmangoWhatsAppOrder,
+  type ParsedWhatsAppOrder,
+} from "@/lib/order-parser";
 import { notifyLocationPush } from "@/lib/push";
 import { createClient } from "@/lib/supabase/server";
 import { sendWhatsAppMessage } from "@/lib/zernio";
@@ -44,6 +48,413 @@ export async function updateConversationStatusAction(
 
   if (error) return { ok: false, error: error.message };
   revalidatePath("/");
+  return { ok: true };
+}
+
+const SALE_UNDO_WINDOW_MS = 5 * 60 * 1000;
+
+async function revertSaleOrderIfPresent(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  conv: {
+    sale_order_id: string | null;
+    sale_prev_stage_id: string | null;
+    sale_order_created: boolean;
+  },
+) {
+  if (!conv.sale_order_id) return;
+  if (conv.sale_order_created) {
+    await supabase.from("orders").delete().eq("id", conv.sale_order_id);
+  } else if (conv.sale_prev_stage_id) {
+    await supabase
+      .from("orders")
+      .update({
+        stage_id: conv.sale_prev_stage_id,
+        payment_status: "pending",
+      })
+      .eq("id", conv.sale_order_id);
+  }
+}
+
+/**
+ * Marca un chat como "Venta realizada":
+ * - Si el chat tiene un pedido de la web amangocol.com (parseado), crea el pedido
+ *   en etapa Entregado con los productos, domicilio y total exactos.
+ * - Si el chat ya tiene un pedido activo, lo pasa a Entregado.
+ * - Si no tiene ninguno, registra la venta con el monto/producto indicado.
+ * El trigger de BD suma automáticamente +1 al contador de ventas del cliente.
+ * Tiene una ventana de 5 minutos para deshacer en caso de error.
+ */
+export async function markConversationSoldAction(input: {
+  conversationId: string;
+  customTotal?: number;
+  customProductName?: string;
+}): Promise<
+  ActionResult<{
+    saleMarkedAt: string;
+    orderCode: string;
+    total: number;
+  }>
+> {
+  const user = await getCurrentUser();
+  const supabase = await createClient();
+
+  const { data: conv, error: convErr } = await supabase
+    .from("conversations")
+    .select(
+      "id, location_id, contact_id, sale_status, sale_marked_at, sale_order_id, parsed_order",
+    )
+    .eq("id", input.conversationId)
+    .single();
+
+  if (convErr || !conv) {
+    return { ok: false, error: "Conversación no encontrada." };
+  }
+
+  if (conv.sale_status === "sold") {
+    return { ok: false, error: "Esta venta ya fue marcada." };
+  }
+
+  const [{ data: wonStage }, { data: recentMsgs }, { data: openOrders }] =
+    await Promise.all([
+      supabase
+        .from("pipeline_stages")
+        .select("id")
+        .eq("kind", "won")
+        .limit(1)
+        .single(),
+      supabase
+        .from("messages")
+        .select("body, direction")
+        .eq("conversation_id", conv.id)
+        .order("created_at", { ascending: false })
+        .limit(15),
+      supabase
+        .from("orders")
+        .select("id, code, stage_id, total, pipeline_stages ( kind )")
+        .eq("conversation_id", conv.id)
+        .order("created_at", { ascending: false })
+        .limit(5),
+    ]);
+
+  if (!wonStage) {
+    return { ok: false, error: "No existe la etapa Entregado en el pipeline." };
+  }
+
+  let parsed = conv.parsed_order as ParsedWhatsAppOrder | null;
+  if (!parsed) {
+    for (const m of recentMsgs ?? []) {
+      const candidate = parseAmangoWhatsAppOrder(m.body);
+      if (candidate) {
+        parsed = candidate;
+        break;
+      }
+    }
+  }
+
+  const existingOpenOrder = (openOrders ?? []).find(
+    (o) => o.pipeline_stages?.kind === "open",
+  );
+
+  const nowIso = new Date().toISOString();
+  let orderId: string;
+  let orderCode: string;
+  let orderTotal = 0;
+  let prevStageId: string | null = null;
+  let createdNewOrder = false;
+
+  if (existingOpenOrder && !parsed) {
+    const { error: updErr } = await supabase
+      .from("orders")
+      .update({ stage_id: wonStage.id, payment_status: "paid" })
+      .eq("id", existingOpenOrder.id);
+    if (updErr) return { ok: false, error: updErr.message };
+
+    orderId = existingOpenOrder.id;
+    orderCode = existingOpenOrder.code;
+    orderTotal = existingOpenOrder.total;
+    prevStageId = existingOpenOrder.stage_id;
+    createdNewOrder = false;
+  } else if (parsed) {
+    const [{ data: zones }, { data: catalog }] = await Promise.all([
+      supabase
+        .from("delivery_zones")
+        .select("id, name")
+        .eq("location_id", conv.location_id),
+      supabase.from("products").select("id, name"),
+    ]);
+
+    let zoneId: string | null = null;
+    if (parsed.neighborhood) {
+      const needle = parsed.neighborhood.toLowerCase();
+      zoneId =
+        (zones ?? []).find(
+          (z) =>
+            z.name.toLowerCase().includes(needle) ||
+            needle.includes(z.name.toLowerCase()),
+        )?.id ?? null;
+    }
+
+    const { data: newOrder, error: ordErr } = await supabase
+      .from("orders")
+      .insert({
+        contact_id: conv.contact_id,
+        conversation_id: conv.id,
+        location_id: conv.location_id,
+        stage_id: wonStage.id,
+        assigned_to: user.id,
+        fulfillment: parsed.fulfillment,
+        address: parsed.address,
+        delivery_zone_id: zoneId,
+        delivery_fee: parsed.deliveryFee,
+        payment_method: parsed.paymentMethod,
+        payment_status: "paid",
+        notes: parsed.neighborhood
+          ? `Pedido web · Barrio: ${parsed.neighborhood}`
+          : "Pedido web WhatsApp",
+      })
+      .select("id, code")
+      .single();
+
+    if (ordErr || !newOrder) {
+      return {
+        ok: false,
+        error: ordErr?.message ?? "No se pudo registrar la venta.",
+      };
+    }
+
+    const itemsToInsert =
+      parsed.items.length > 0
+        ? parsed.items.map((it) => {
+            const matchProd = (catalog ?? []).find(
+              (p) => p.name.toLowerCase() === it.name.toLowerCase(),
+            );
+            return {
+              order_id: newOrder.id,
+              location_id: conv.location_id,
+              product_id: matchProd?.id ?? null,
+              product_name: it.name,
+              quantity: it.quantity,
+              unit_price: it.unitPrice,
+              notes: it.notes,
+            };
+          })
+        : [
+            {
+              order_id: newOrder.id,
+              location_id: conv.location_id,
+              product_id: null,
+              product_name: "Pedido WhatsApp",
+              quantity: 1,
+              unit_price: parsed.subtotal || parsed.total,
+              notes: null,
+            },
+          ];
+
+    const { error: itemsErr } = await supabase
+      .from("order_items")
+      .insert(itemsToInsert);
+    if (itemsErr) return { ok: false, error: itemsErr.message };
+
+    if (parsed.customerName || parsed.address || zoneId) {
+      const { data: curContact } = await supabase
+        .from("contacts")
+        .select("full_name, default_address")
+        .eq("id", conv.contact_id)
+        .single();
+      const shouldUpdateName =
+        parsed.customerName &&
+        (!curContact?.full_name || /^[+\d\s-]+$/.test(curContact.full_name));
+
+      await supabase
+        .from("contacts")
+        .update({
+          ...(shouldUpdateName ? { full_name: parsed.customerName! } : {}),
+          ...(parsed.address ? { default_address: parsed.address } : {}),
+          ...(zoneId ? { default_zone_id: zoneId } : {}),
+        })
+        .eq("id", conv.contact_id);
+    }
+
+    orderId = newOrder.id;
+    orderCode = newOrder.code;
+    orderTotal = parsed.total;
+    createdNewOrder = true;
+  } else {
+    const amount = Math.max(0, Math.round(Number(input.customTotal) || 0));
+    const prodName = input.customProductName?.trim() || "Venta por WhatsApp";
+
+    const { data: newOrder, error: ordErr } = await supabase
+      .from("orders")
+      .insert({
+        contact_id: conv.contact_id,
+        conversation_id: conv.id,
+        location_id: conv.location_id,
+        stage_id: wonStage.id,
+        assigned_to: user.id,
+        fulfillment: "delivery",
+        delivery_fee: 0,
+        payment_method: "nequi",
+        payment_status: "paid",
+        notes: "Venta confirmada directo en chat",
+      })
+      .select("id, code")
+      .single();
+
+    if (ordErr || !newOrder) {
+      return {
+        ok: false,
+        error: ordErr?.message ?? "No se pudo registrar la venta.",
+      };
+    }
+
+    const { error: itemsErr } = await supabase.from("order_items").insert({
+      order_id: newOrder.id,
+      location_id: conv.location_id,
+      product_id: null,
+      product_name: prodName,
+      quantity: 1,
+      unit_price: amount,
+    });
+    if (itemsErr) return { ok: false, error: itemsErr.message };
+
+    orderId = newOrder.id;
+    orderCode = newOrder.code;
+    orderTotal = amount;
+    createdNewOrder = true;
+  }
+
+  const { error: convUpdErr } = await supabase
+    .from("conversations")
+    .update({
+      sale_status: "sold",
+      sale_marked_at: nowIso,
+      sale_marked_by: user.id,
+      sale_order_id: orderId,
+      sale_prev_stage_id: prevStageId,
+      sale_order_created: createdNewOrder,
+      ...(parsed ? { parsed_order: parsed as never } : {}),
+    })
+    .eq("id", conv.id);
+
+  if (convUpdErr) return { ok: false, error: convUpdErr.message };
+
+  revalidatePath("/");
+  revalidatePath("/contactos");
+  revalidatePath("/pedidos");
+  revalidatePath("/inicio");
+
+  return {
+    ok: true,
+    data: { saleMarkedAt: nowIso, orderCode, total: orderTotal },
+  };
+}
+
+/** Marca el chat como "No se realizó la venta". Si ya había venta dentro de los 5 min, la revierte. */
+export async function markConversationNotSoldAction(
+  conversationId: string,
+): Promise<ActionResult> {
+  const user = await getCurrentUser();
+  const supabase = await createClient();
+
+  const { data: conv, error: convErr } = await supabase
+    .from("conversations")
+    .select(
+      "id, sale_status, sale_marked_at, sale_order_id, sale_prev_stage_id, sale_order_created",
+    )
+    .eq("id", conversationId)
+    .single();
+
+  if (convErr || !conv) {
+    return { ok: false, error: "Conversación no encontrada." };
+  }
+
+  if (conv.sale_status === "sold") {
+    const markedAt = conv.sale_marked_at
+      ? new Date(conv.sale_marked_at).getTime()
+      : 0;
+    if (Date.now() - markedAt > SALE_UNDO_WINDOW_MS) {
+      return {
+        ok: false,
+        error: "Ya pasaron los 5 minutos de margen; esta venta quedó confirmada.",
+      };
+    }
+    await revertSaleOrderIfPresent(supabase, conv);
+  }
+
+  const { error } = await supabase
+    .from("conversations")
+    .update({
+      sale_status: "not_sold",
+      sale_marked_at: new Date().toISOString(),
+      sale_marked_by: user.id,
+      sale_order_id: null,
+      sale_prev_stage_id: null,
+      sale_order_created: false,
+    })
+    .eq("id", conv.id);
+
+  if (error) return { ok: false, error: error.message };
+
+  revalidatePath("/");
+  revalidatePath("/contactos");
+  revalidatePath("/pedidos");
+  revalidatePath("/inicio");
+  return { ok: true };
+}
+
+/**
+ * Deshace una venta (solo permitido dentro de los 5 minutos posteriores a marcarla)
+ * o quita el estado "No venta". Resta automáticamente 1 al contador del cliente.
+ */
+export async function undoConversationSaleAction(
+  conversationId: string,
+): Promise<ActionResult> {
+  await getCurrentUser();
+  const supabase = await createClient();
+
+  const { data: conv, error: convErr } = await supabase
+    .from("conversations")
+    .select(
+      "id, sale_status, sale_marked_at, sale_order_id, sale_prev_stage_id, sale_order_created",
+    )
+    .eq("id", conversationId)
+    .single();
+
+  if (convErr || !conv) {
+    return { ok: false, error: "Conversación no encontrada." };
+  }
+
+  if (conv.sale_status === "sold") {
+    const markedAt = conv.sale_marked_at
+      ? new Date(conv.sale_marked_at).getTime()
+      : 0;
+    if (!markedAt || Date.now() - markedAt > SALE_UNDO_WINDOW_MS) {
+      return {
+        ok: false,
+        error: "El tiempo de 5 minutos para deshacer esta venta ya terminó.",
+      };
+    }
+    await revertSaleOrderIfPresent(supabase, conv);
+  }
+
+  const { error } = await supabase
+    .from("conversations")
+    .update({
+      sale_status: "pending",
+      sale_marked_at: null,
+      sale_marked_by: null,
+      sale_order_id: null,
+      sale_prev_stage_id: null,
+      sale_order_created: false,
+    })
+    .eq("id", conv.id);
+
+  if (error) return { ok: false, error: error.message };
+
+  revalidatePath("/");
+  revalidatePath("/contactos");
+  revalidatePath("/pedidos");
+  revalidatePath("/inicio");
   return { ok: true };
 }
 

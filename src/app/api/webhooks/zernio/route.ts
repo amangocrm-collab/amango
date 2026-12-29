@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { normalizePhone } from "@/lib/format";
+import { parseAmangoWhatsAppOrder } from "@/lib/order-parser";
 import { notifyLocationPush } from "@/lib/push";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { verifyZernioWebhook } from "@/lib/zernio";
@@ -148,6 +149,7 @@ export async function POST(request: NextRequest) {
       "Cliente WhatsApp";
 
     const phone = normalizePhone(rawPhone) || rawPhone || "Desconocido";
+    const parsedOrder = parseAmangoWhatsAppOrder(bodyText);
 
     // Buscar canal por zernio_account_id o fallback al primer canal
     let channelQuery = admin
@@ -173,14 +175,33 @@ export async function POST(request: NextRequest) {
       throw new Error("No existe ningún canal de WhatsApp en la base de datos.");
     }
 
+    // Buscar zona coincidente si el pedido trae barrio
+    let matchedZoneId: string | null = null;
+    if (parsedOrder?.neighborhood) {
+      const { data: locZones } = await admin
+        .from("delivery_zones")
+        .select("id, name")
+        .eq("location_id", channel.location_id);
+      const needle = parsedOrder.neighborhood.toLowerCase();
+      matchedZoneId =
+        (locZones ?? []).find(
+          (z) =>
+            z.name.toLowerCase().includes(needle) ||
+            needle.includes(z.name.toLowerCase()),
+        )?.id ?? null;
+    }
+
     // 1. Upsert de contacto en la sede del canal
+    const bestName = parsedOrder?.customerName || senderName;
     const { data: contact, error: contactErr } = await admin
       .from("contacts")
       .upsert(
         {
           location_id: channel.location_id,
           phone,
-          full_name: senderName,
+          full_name: bestName,
+          ...(parsedOrder?.address ? { default_address: parsedOrder.address } : {}),
+          ...(matchedZoneId ? { default_zone_id: matchedZoneId } : {}),
         },
         { onConflict: "location_id,phone" },
       )
@@ -254,6 +275,14 @@ export async function POST(request: NextRequest) {
     });
 
     if (msgErr && msgErr.code !== "23505") throw msgErr;
+
+    // Guardar el pedido estructurado detectado en la conversación
+    if (parsedOrder) {
+      await admin
+        .from("conversations")
+        .update({ parsed_order: parsedOrder as never })
+        .eq("id", convId);
+    }
 
     await admin
       .from("webhook_events")

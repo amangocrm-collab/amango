@@ -210,6 +210,13 @@ export type Database = {
           last_message_at: string
           last_message_preview: string
           location_id: string
+          parsed_order: Json | null
+          sale_marked_at: string | null
+          sale_marked_by: string | null
+          sale_order_created: boolean
+          sale_order_id: string | null
+          sale_prev_stage_id: string | null
+          sale_status: Database["public"]["Enums"]["conversation_sale_status"]
           status: Database["public"]["Enums"]["conversation_status"]
           unread_count: number
           updated_at: string
@@ -227,6 +234,13 @@ export type Database = {
           last_message_at?: string
           last_message_preview?: string
           location_id: string
+          parsed_order?: Json | null
+          sale_marked_at?: string | null
+          sale_marked_by?: string | null
+          sale_order_created?: boolean
+          sale_order_id?: string | null
+          sale_prev_stage_id?: string | null
+          sale_status?: Database["public"]["Enums"]["conversation_sale_status"]
           status?: Database["public"]["Enums"]["conversation_status"]
           unread_count?: number
           updated_at?: string
@@ -243,6 +257,13 @@ export type Database = {
           last_message_at?: string
           last_message_preview?: string
           location_id?: string
+          parsed_order?: Json | null
+          sale_marked_at?: string | null
+          sale_marked_by?: string | null
+          sale_order_created?: boolean
+          sale_order_id?: string | null
+          sale_prev_stage_id?: string | null
+          sale_status?: Database["public"]["Enums"]["conversation_sale_status"]
           status?: Database["public"]["Enums"]["conversation_status"]
           unread_count?: number
           updated_at?: string
@@ -275,6 +296,27 @@ export type Database = {
             columns: ["location_id"]
             isOneToOne: false
             referencedRelation: "locations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "conversations_sale_marked_by_fkey"
+            columns: ["sale_marked_by"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "conversations_sale_order_id_fkey"
+            columns: ["sale_order_id"]
+            isOneToOne: false
+            referencedRelation: "orders"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "conversations_sale_prev_stage_id_fkey"
+            columns: ["sale_prev_stage_id"]
+            isOneToOne: false
+            referencedRelation: "pipeline_stages"
             referencedColumns: ["id"]
           },
         ]
@@ -901,6 +943,7 @@ export type Database = {
     Enums: {
       channel_platform: "whatsapp"
       channel_status: "pending" | "connected" | "disconnected"
+      conversation_sale_status: "pending" | "sold" | "not_sold"
       conversation_status: "open" | "pending" | "closed"
       fulfillment_type: "delivery" | "pickup"
       message_direction: "in" | "out"
@@ -1046,6 +1089,7 @@ export const Constants = {
     Enums: {
       channel_platform: ["whatsapp"],
       channel_status: ["pending", "connected", "disconnected"],
+      conversation_sale_status: ["pending", "sold", "not_sold"],
       conversation_status: ["open", "pending", "closed"],
       fulfillment_type: ["delivery", "pickup"],
       message_direction: ["in", "out"],

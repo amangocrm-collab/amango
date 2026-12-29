@@ -57,12 +57,12 @@ export default async function InicioPage({
   let ordersQuery = supabase
     .from("orders")
     .select(
-      "id, location_id, stage_id, total, payment_method, payment_status, created_at, pipeline_stages ( id, name, kind, color )",
+      "id, location_id, stage_id, total, payment_method, payment_status, created_at, pipeline_stages ( id, name, kind, color ), order_items ( product_name, quantity, unit_price )",
     );
   let convsQuery = supabase
     .from("conversations")
     .select(
-      "id, location_id, status, unread_count, last_message_at, last_message_preview, first_inbound_at, first_response_at, contacts ( full_name, phone ), locations ( name )",
+      "id, location_id, status, sale_status, unread_count, last_message_at, last_message_preview, first_inbound_at, first_response_at, contacts ( full_name, phone ), locations ( name )",
     )
     .order("last_message_at", { ascending: false });
 
@@ -113,6 +113,29 @@ export default async function InicioPage({
   const avgResponseSecs = responseSecs.length
     ? responseSecs.reduce((a, b) => a + b, 0) / responseSecs.length
     : null;
+
+  // Productos más vendidos (unidades + ingresos en COP sobre pedidos entregados/vendidos)
+  const productTotals = new Map<
+    string,
+    { name: string; quantity: number; revenue: number }
+  >();
+  for (const ord of wonOrders) {
+    for (const it of ord.order_items ?? []) {
+      const key = it.product_name.trim().toLowerCase();
+      const prev = productTotals.get(key) ?? {
+        name: it.product_name.trim(),
+        quantity: 0,
+        revenue: 0,
+      };
+      prev.quantity += it.quantity;
+      prev.revenue += it.quantity * it.unit_price;
+      productTotals.set(key, prev);
+    }
+  }
+  const topProducts = Array.from(productTotals.values()).sort(
+    (a, b) => b.quantity - a.quantity || b.revenue - a.revenue,
+  );
+  const totalUnitsSold = topProducts.reduce((s, p) => s + p.quantity, 0);
 
   // Distribución por método de pago (solo entregados + activos)
   const paymentBreakdown = (
@@ -379,6 +402,47 @@ export default async function InicioPage({
           </div>
         </Card>
       </div>
+
+      {/* Productos vendidos */}
+      <Card className="mt-5 p-5">
+        <div className="mb-3 flex items-center justify-between">
+          <div>
+            <h2 className="text-sm font-extrabold text-ink">
+              Productos vendidos
+            </h2>
+            <p className="text-xs text-ink-3">
+              Conteo automático desde ventas marcadas en WhatsApp y pedidos entregados.
+            </p>
+          </div>
+          <Badge variant="green">{totalUnitsSold} und.</Badge>
+        </div>
+        {topProducts.length === 0 ? (
+          <p className="text-xs text-ink-3">
+            Aún no hay productos vendidos en este período.
+          </p>
+        ) : (
+          <div className="grid gap-2 sm:grid-cols-2">
+            {topProducts.slice(0, 12).map((prod) => (
+              <div
+                key={prod.name}
+                className="flex items-center justify-between gap-2 rounded-xl bg-cream px-3.5 py-2.5 text-xs"
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="flex h-6 min-w-6 shrink-0 items-center justify-center rounded-full bg-mango px-1.5 text-[11px] font-extrabold text-brand-deep">
+                    {prod.quantity}×
+                  </span>
+                  <span className="truncate font-bold text-ink">
+                    {prod.name}
+                  </span>
+                </div>
+                <span className="shrink-0 font-extrabold text-brand">
+                  {formatCOP(prod.revenue)}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </Card>
 
       {/* Chats esperando respuesta */}
       <Card className="mt-5 p-5">
